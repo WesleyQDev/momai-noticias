@@ -4,7 +4,8 @@ import type { NewsArticle } from './types'
 
 export interface MarketQuote {
   symbol: string
-  label: string
+  /** Stable i18n key resolved by the client in the active locale. */
+  labelKey: string
   price: string
   changePercent: number
   direction: 'up' | 'down' | 'neutral'
@@ -13,7 +14,12 @@ export interface MarketQuote {
 export interface TickerItem {
   id: string
   type: 'quote' | 'urgent_news' | 'poll' | 'headline'
-  label: string
+  /** Stable i18n key resolved by the client in the active locale. */
+  labelKey?: string
+  /** @deprecated Legacy pre-i18n label kept only for backward compatibility. */
+  label?: string
+  /** Stable market symbol for quotes (localizable via `labelKey`). */
+  symbol?: string
   text: string
   value?: string
   direction?: 'up' | 'down' | 'neutral'
@@ -94,7 +100,7 @@ export async function fetchMarketQuotes(timeoutMs = 5000): Promise<MarketQuote[]
         const pct = Number(data.USDBRL.pctChange)
         quotes.push({
           symbol: 'USDBRL',
-          label: 'DÓLAR',
+          labelKey: 'app.ticker.quotes.usdbrl',
           price: `R$ ${bid.toFixed(2).replace('.', ',')}`,
           changePercent: pct,
           direction: pct > 0 ? 'up' : pct < 0 ? 'down' : 'neutral'
@@ -106,7 +112,7 @@ export async function fetchMarketQuotes(timeoutMs = 5000): Promise<MarketQuote[]
         const pct = Number(data.EURBRL.pctChange)
         quotes.push({
           symbol: 'EURBRL',
-          label: 'EURO',
+          labelKey: 'app.ticker.quotes.eurbrl',
           price: `R$ ${bid.toFixed(2).replace('.', ',')}`,
           changePercent: pct,
           direction: pct > 0 ? 'up' : pct < 0 ? 'down' : 'neutral'
@@ -118,7 +124,7 @@ export async function fetchMarketQuotes(timeoutMs = 5000): Promise<MarketQuote[]
         const pct = Number(data.BTCBRL.pctChange)
         quotes.push({
           symbol: 'BTCBRL',
-          label: 'BITCOIN',
+          labelKey: 'app.ticker.quotes.btcbrl',
           price: `R$ ${Math.round(bid).toLocaleString('pt-BR')}`,
           changePercent: pct,
           direction: pct > 0 ? 'up' : pct < 0 ? 'down' : 'neutral'
@@ -147,7 +153,7 @@ export async function fetchMarketQuotes(timeoutMs = 5000): Promise<MarketQuote[]
         const pct = Number(item.regularMarketChangePercent || 0)
         quotes.push({
           symbol: 'IBOVESPA',
-          label: 'IBOVESPA',
+          labelKey: 'app.ticker.quotes.ibovespa',
           price: `${Math.round(price).toLocaleString('pt-BR')} pts`,
           changePercent: pct,
           direction: pct > 0 ? 'up' : pct < 0 ? 'down' : 'neutral'
@@ -262,7 +268,7 @@ export function extractTickerArticles(
         items.push({
           id: `poll-${article.id}`,
           type: 'poll',
-          label: 'PESQUISA',
+          labelKey: 'app.ticker.poll',
           text: pollText,
           url: article.url,
           articleId: article.id,
@@ -285,7 +291,7 @@ export function extractTickerArticles(
         items.push({
           id: `urgent-${article.id}`,
           type: 'urgent_news',
-          label: 'URGENTE',
+          labelKey: 'app.ticker.urgent',
           text: article.title,
           url: article.url,
           articleId: article.id,
@@ -305,7 +311,7 @@ export function extractTickerArticles(
       items.push({
         id: `headline-${article.id}`,
         type: 'headline',
-        label: 'DESTAQUE',
+        labelKey: 'app.ticker.headline',
         text: article.title,
         url: article.url,
         articleId: article.id,
@@ -329,8 +335,9 @@ export function buildTickerFeed(quotes: MarketQuote[], newsItems: TickerItem[]):
     return {
       id: `quote-${q.symbol}`,
       type: 'quote',
-      label: q.label,
-      text: q.label,
+      symbol: q.symbol,
+      labelKey: q.labelKey,
+      text: q.symbol,
       value: valStr,
       direction: q.direction
     }

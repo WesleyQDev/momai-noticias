@@ -54,11 +54,12 @@ describe('market-ticker service', () => {
     }
   ]
 
-  it('extracts election poll articles and tags them with PESQUISA label with summarized values', () => {
+  it('extracts election poll articles with a localizable label key and summarized values', () => {
     const items = extractTickerArticles(mockArticles)
     const pollItem = items.find((i) => i.type === 'poll')
     expect(pollItem).toBeDefined()
-    expect(pollItem?.label).toBe('PESQUISA')
+    expect(pollItem?.labelKey).toBe('app.ticker.poll')
+    expect(pollItem?.label).toBeUndefined()
     expect(pollItem?.text).toBe('DATAFOLHA: NUNES 51% X BOULOS 40%')
     expect(pollItem?.articleId).toBe('art-1')
   })
@@ -93,11 +94,12 @@ describe('market-ticker service', () => {
     expect(summarizePollHeadline(poll2)).toBe('PARANÁ PESQUISAS: 54%')
   })
 
-  it('extracts urgent articles and tags them with URGENTE label', () => {
+  it('extracts urgent articles with a localizable breaking label key', () => {
     const items = extractTickerArticles(mockArticles)
     const urgentItem = items.find((i) => i.type === 'urgent_news')
     expect(urgentItem).toBeDefined()
-    expect(urgentItem?.label).toBe('URGENTE')
+    expect(urgentItem?.labelKey).toBe('app.ticker.urgent')
+    expect(urgentItem?.label).toBeUndefined()
     expect(urgentItem?.text).toContain('Selic')
     expect(urgentItem?.articleId).toBe('art-2')
   })
@@ -119,21 +121,22 @@ describe('market-ticker service', () => {
     const items = extractTickerArticles([plainArticle])
     expect(items).toHaveLength(1)
     expect(items[0].type).toBe('headline')
-    expect(items[0].label).toBe('DESTAQUE')
+    expect(items[0].labelKey).toBe('app.ticker.headline')
+    expect(items[0].label).toBeUndefined()
   })
 
   it('builds an alternating feed of quotes and news items', () => {
     const quotes: MarketQuote[] = [
       {
         symbol: 'USDBRL',
-        label: 'DÓLAR',
+        labelKey: 'app.ticker.quotes.usdbrl',
         price: 'R$ 5,68',
         changePercent: 0.35,
         direction: 'up'
       },
       {
         symbol: 'IBOVESPA',
-        label: 'IBOVESPA',
+        labelKey: 'app.ticker.quotes.ibovespa',
         price: '131.250 pts',
         changePercent: -0.42,
         direction: 'down'
@@ -146,12 +149,15 @@ describe('market-ticker service', () => {
     expect(feed.length).toBeGreaterThanOrEqual(4)
     // First item is quote
     expect(feed[0].type).toBe('quote')
-    expect(feed[0].label).toBe('DÓLAR')
+    expect(feed[0].symbol).toBe('USDBRL')
+    expect(feed[0].labelKey).toBe('app.ticker.quotes.usdbrl')
+    expect(feed[0].label).toBeUndefined()
     // Second item is news
     expect(feed[1].type).not.toBe('quote')
     // Third item is quote
     expect(feed[2].type).toBe('quote')
-    expect(feed[2].label).toBe('IBOVESPA')
+    expect(feed[2].symbol).toBe('IBOVESPA')
+    expect(feed[2].labelKey).toBe('app.ticker.quotes.ibovespa')
   })
 
   it('fetches market quotes with graceful fallback when network fails or is disabled', async () => {
@@ -181,6 +187,7 @@ describe('market-ticker service', () => {
     expect(quotes.length).toBeGreaterThanOrEqual(2)
     const dollar = quotes.find((q) => q.symbol === 'USDBRL')
     expect(dollar).toBeDefined()
+    expect(dollar?.labelKey).toBe('app.ticker.quotes.usdbrl')
     expect(dollar?.price).toBe('R$ 5,68')
     expect(dollar?.changePercent).toBe(0.45)
     expect(dollar?.direction).toBe('up')

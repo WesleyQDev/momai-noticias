@@ -112,7 +112,7 @@ export function useHeadlineStory(
         scope: requestScope,
         story: null,
         loading: false,
-        error: err instanceof Error ? err.message : 'Load failed.'
+        error: 'headlines_unavailable'
       })
     } finally {
       activeAdvancesRef.current = Math.max(0, activeAdvancesRef.current - 1)

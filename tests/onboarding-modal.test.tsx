@@ -274,7 +274,20 @@ describe('onboarding-state helpers', () => {
     expect(formatCleanDomain('http://tecnoblog.net/')).toBe('tecnoblog.net')
     expect(formatCleanDomain(undefined)).toBe('')
     expect(formatEditionDate('pt-BR', new Date('2026-12-14T12:00:00Z')).length).toBeGreaterThan(0)
-    expect(formatEditionDate('invalid_locale_$$$')).toBe('')
+    expect(formatEditionDate('invalid_locale_$$$', new Date('2026-12-14T12:00:00Z'))).toBe(
+      formatEditionDate('pt-BR', new Date('2026-12-14T12:00:00Z'))
+    )
+    expect(formatEditionDate('invalid_locale_$$$', new Date('not-a-date'))).toBe('')
+    const editionDate = new Date('2026-12-14T12:00:00Z')
+    for (const locale of ['pt-BR', 'en-US', 'es', 'fr', 'de', 'it']) {
+      expect(formatEditionDate(locale, editionDate).length, locale).toBeGreaterThan(0)
+    }
+    expect(formatEditionDate('en-US', editionDate)).toContain('December')
+    expect(formatEditionDate('es', editionDate)).toContain('diciembre')
+    expect(formatEditionDate('fr', editionDate)).toContain('décembre')
+    expect(formatEditionDate('de', editionDate)).toContain('Dezember')
+    expect(formatEditionDate('it', editionDate)).toContain('dicembre')
+    expect(formatEditionDate('pt-BR', editionDate)).toContain('dezembro')
     expect(AVAILABLE_LANGUAGES).toHaveLength(6)
   })
 

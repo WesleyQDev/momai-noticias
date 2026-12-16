@@ -22,13 +22,19 @@ const DICTIONARIES: Record<string, any> = {
 
 export function getAppLocale(): string {
   try {
+    const globalWindow =
+      typeof window !== 'undefined' ? (window as unknown as Record<string, any>) : undefined
+    const storage = typeof localStorage !== 'undefined' ? localStorage : undefined
+    const documentLang =
+      typeof document !== 'undefined' ? document.documentElement?.lang : undefined
+    const navigatorLang = typeof navigator !== 'undefined' ? navigator.language : undefined
     const raw =
-      (window as any)?.__MOMAI_LOCALE__ ||
-      localStorage.getItem('momai_locale') ||
+      globalWindow?.__MOMAI_LOCALE__ ||
+      storage?.getItem('momai_locale') ||
       sdk?.locale ||
-      (window as any)?.MomAISDK?.locale ||
-      document?.documentElement?.lang ||
-      navigator?.language ||
+      globalWindow?.MomAISDK?.locale ||
+      documentLang ||
+      navigatorLang ||
       'pt-BR'
     if (DICTIONARIES[raw]) return raw
     const prefix = String(raw).split('-')[0]
@@ -66,20 +72,84 @@ export function translate(key: string, params: Record<string, any> = {}, lang?: 
 
   if (typeof current !== 'string') return key
 
-  let result = current
-  for (const [param, val] of Object.entries(params)) {
-    result = result.replace(new RegExp(`\\{${param}\\}`, 'g'), String(val))
-  }
-  return result
+  // Replace placeholders in one pass. The callback avoids interpreting `$&`,
+  // `$$` and `$'` sequences from parameter values, and matching the whole
+  // placeholder means parameter names never need to be injected into a RegExp.
+  return current.replace(/\{([^{}]+)\}/g, (match, name: string) => {
+    if (Object.prototype.hasOwnProperty.call(params, name)) {
+      return String(params[name])
+    }
+    return match
+  })
+}
+
+const ERROR_CODE_KEYS: Record<string, string> = {
+  private_url: 'onboarding.customSourcePrivate',
+  source_http_error: 'onboarding.customSourceHttpError',
+  feed_not_found: 'onboarding.customSourceError',
+  discovery_failed: 'onboarding.customSourceError',
+  url_required: 'runtime.errors.urlRequired',
+  query_required: 'runtime.errors.queryRequired',
+  article_id_required: 'runtime.errors.articleIdRequired',
+  article_not_found: 'runtime.errors.articleNotFound',
+  unknown_tool: 'runtime.errors.unknownTool',
+  headlines_unavailable: 'widget.headlines.error'
 }
 
 export function translateErrorCode(
   code: string | undefined,
+  t: (key: string, params?: Record<string, any>) => string,
+  params: Record<string, any> = {}
+): string {
+  const key = code ? ERROR_CODE_KEYS[code] : undefined
+  if (key) return t(key, params)
+  return t('onboarding.customSourceError', params)
+}
+
+const DIRECT_RESPONSE_KEYS: Record<string, string> = {
+  feed_empty: 'runtime.feedEmpty',
+  feed_results: 'runtime.feedResults',
+  search_empty: 'runtime.searchEmpty',
+  search_results: 'runtime.searchResults',
+  briefing_results: 'runtime.briefingResults',
+  source_exists: 'runtime.sourceExists',
+  source_added: 'runtime.sourceAdded',
+  article_saved: 'runtime.articleSaved',
+  article_removed: 'runtime.articleRemoved',
+  cache_cleared: 'runtime.cacheCleared'
+}
+
+export function translateDirectResponseCode(
+  code: string | undefined,
+  t: (key: string, params?: Record<string, any>) => string,
+  params: Record<string, any> = {}
+): string {
+  const key = code ? DIRECT_RESPONSE_KEYS[code] : undefined
+  if (!key) return ''
+  const translated = t(key, params)
+  return translated === key ? '' : translated
+}
+
+/**
+ * Maps a localized ticker quote label/identifier back to its dictionary key.
+ * Dotted keys are accepted as-is so items can carry their own `labelKey`.
+ */
+export function getQuoteLabelKey(quoteKey: string): string {
+  const normalized = String(quoteKey || '').trim()
+  if (!normalized) return ''
+  return normalized.includes('.')
+    ? normalized
+    : `app.ticker.quotes.${normalized.toLowerCase()}`
+}
+
+export function translateQuoteLabel(
+  quoteKey: string,
   t: (key: string, params?: Record<string, any>) => string
 ): string {
-  if (code === 'private_url') return t('onboarding.customSourcePrivate')
-  if (code === 'source_http_error') return t('onboarding.customSourceHttpError')
-  return t('onboarding.customSourceError')
+  const key = getQuoteLabelKey(quoteKey)
+  if (!key) return ''
+  const translated = t(key)
+  return translated === key ? quoteKey : translated
 }
 
 export function useExtensionLocale() {

@@ -2,7 +2,7 @@
 // Faixa de cotações de mercado e notícias urgentes/pesquisas em letreiro contínuo
 import React, { memo, useEffect, useState, useCallback, useRef } from 'react'
 import { newsApi } from '../services/api'
-import { useExtensionLocale } from '../services/i18n'
+import { useExtensionLocale, translateQuoteLabel } from '../services/i18n'
 import type { TickerItem, NewsArticle } from '../services/types'
 
 interface NewsTickerBarProps {
@@ -75,11 +75,15 @@ export const NewsTickerBar = memo(function NewsTickerBar({
   // duplicate. The duplicate renders plain spans (UI-18): no second set of
   // focusable buttons or click handlers is mounted just for the loop copy,
   // while identical classes keep both tracks the same width.
-  const renderItemContent = (item: TickerItem) =>
-    item.type === 'quote' ? (
+  const renderItemContent = (item: TickerItem) => {
+    const quoteLabel =
+      item.type === 'quote'
+        ? translateQuoteLabel(item.symbol || item.labelKey || item.label || '', t)
+        : ''
+    return item.type === 'quote' ? (
       <>
         <span className="font-black tracking-wider text-text-muted text-[10px] uppercase">
-          {item.label}
+          {quoteLabel}
         </span>
         <span className="font-semibold text-text">
           {item.value}
@@ -96,17 +100,17 @@ export const NewsTickerBar = memo(function NewsTickerBar({
         {/* Category Prefix without boxed highlight */}
         {item.type === 'poll' && (
           <span className="font-black text-text-muted text-[10px] uppercase tracking-wider shrink-0">
-            {t('app.ticker.poll') || 'PESQUISA'} •
+            {t(item.labelKey || 'app.ticker.poll')} •
           </span>
         )}
         {item.type === 'urgent_news' && (
           <span className="font-black text-error text-[10px] uppercase tracking-wider shrink-0">
-            {t('app.ticker.urgent') || 'URGENTE'} •
+            {t(item.labelKey || 'app.ticker.urgent')} •
           </span>
         )}
         {item.type === 'headline' && (
           <span className="font-bold text-text-muted text-[10px] uppercase tracking-wider shrink-0">
-            {t('app.ticker.headline') || 'DESTAQUE'} •
+            {t(item.labelKey || 'app.ticker.headline')} •
           </span>
         )}
 
@@ -116,9 +120,14 @@ export const NewsTickerBar = memo(function NewsTickerBar({
         </span>
       </>
     )
+  }
 
   const renderItem = (item: TickerItem, keyPrefix: string, idx: number, interactive = true) => {
     const isClickable = Boolean(item.article && onArticleClick)
+    const quoteLabel =
+      item.type === 'quote'
+        ? translateQuoteLabel(item.symbol || item.labelKey || item.label || '', t)
+        : ''
 
     return (
       <div
@@ -135,9 +144,9 @@ export const NewsTickerBar = memo(function NewsTickerBar({
           interactive ? (
             <button
               type="button"
-              onClick={() => onQuoteClick?.(item.label)}
+              onClick={() => onQuoteClick?.(item.symbol || item.labelKey || item.label || '')}
               className="inline-flex items-center gap-2 font-mono text-[11px] px-2 py-0.5 rounded-md border-0 outline-none focus:outline-none focus-visible:outline-none focus:ring-0 transition-colors duration-150 cursor-pointer hover:bg-card/70 active:opacity-80"
-              title={t('app.ticker.quoteTitle', { quote: item.label }) || `${item.label}: ${item.value}`}
+              title={t('app.ticker.quoteTitle', { quote: quoteLabel })}
             >
               {renderItemContent(item)}
             </button>

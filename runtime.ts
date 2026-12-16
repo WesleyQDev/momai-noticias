@@ -739,8 +739,10 @@ async function fetchOgImage(url: string): Promise<string | undefined> {
   return undefined
 }
 
+type ErrorParams = Record<string, string | number>
+
 // Discover RSS/Atom feed from website URL
-async function discoverFeedUrl(rawSiteUrl: string): Promise<{ ok: boolean; feeds?: { url: string; title?: string }[]; error?: string; errorCode?: string }> {
+async function discoverFeedUrl(rawSiteUrl: string): Promise<{ ok: boolean; feeds?: { url: string; title?: string }[]; errorCode?: string; errorParams?: ErrorParams }> {
   try {
     let target = rawSiteUrl.trim()
     if (!target.startsWith('http://') && !target.startsWith('https://')) {
@@ -749,7 +751,7 @@ async function discoverFeedUrl(rawSiteUrl: string): Promise<{ ok: boolean; feeds
 
     // User/assistant supplied URLs must not reach internal services.
     if (isPrivateNetworkUrl(target)) {
-      return { ok: false, errorCode: 'private_url', error: 'Endereço de rede privada não permitido.' }
+      return { ok: false, errorCode: 'private_url' }
     }
 
     const controller = new AbortController()
@@ -762,7 +764,7 @@ async function discoverFeedUrl(rawSiteUrl: string): Promise<{ ok: boolean; feeds
     clearTimeout(timer)
 
     if (!res.ok) {
-      return { ok: false, errorCode: 'source_http_error', error: `Não foi possível acessar a página (HTTP ${res.status}).` }
+      return { ok: false, errorCode: 'source_http_error', errorParams: { status: res.status } }
     }
 
     const contentType = res.headers.get('content-type') || ''
@@ -772,7 +774,7 @@ async function discoverFeedUrl(rawSiteUrl: string): Promise<{ ok: boolean; feeds
     if (contentType.includes('xml') || text.includes('<rss') || text.includes('<feed')) {
       return {
         ok: true,
-        feeds: [{ url: target, title: 'Feed RSS' }]
+        feeds: [{ url: target }]
       }
     }
 
@@ -781,7 +783,7 @@ async function discoverFeedUrl(rawSiteUrl: string): Promise<{ ok: boolean; feeds
     if (extracted.length > 0) {
       return {
         ok: true,
-        feeds: extracted.map((f) => ({ url: f.feedUrl, title: f.title || 'Feed Descoberto' }))
+        feeds: extracted.map((f) => ({ url: f.feedUrl, title: f.title }))
       }
     }
 
@@ -802,16 +804,20 @@ async function discoverFeedUrl(rawSiteUrl: string): Promise<{ ok: boolean; feeds
           if (testText.includes('<rss') || testText.includes('<feed')) {
             return {
               ok: true,
-              feeds: [{ url: testUrl, title: 'Feed RSS' }]
+              feeds: [{ url: testUrl }]
             }
           }
         }
       } catch {}
     }
 
-    return { ok: false, errorCode: 'feed_not_found', error: 'Nenhum feed RSS ou Atom foi encontrado neste endereço.' }
+    return { ok: false, errorCode: 'feed_not_found' }
   } catch (err: any) {
-    return { ok: false, errorCode: 'discovery_failed', error: err?.message || 'Falha ao descobrir feed' }
+    return {
+      ok: false,
+      errorCode: 'discovery_failed',
+      ...(err?.message ? { errorParams: { message: String(err.message) } } : {})
+    }
   }
 }
 
@@ -1222,16 +1228,14 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
         hasMore: page.hasMore,
         ...(session ? { cursor: session.cursor, nextOffset: page.nextOffset, offset: pageOffset } : {}),
         syncing,
-        directResponse: sliced.length === 0
-          ? 'Nenhuma notícia encontrada no momento.'
-          : `Aqui estão as principais notícias (${sliced.length}):\n` +
-            sliced.slice(0, 5).map((a, i) => `${i + 1}. **${a.title}** (${a.sourceName})`).join('\n')
+        directResponseCode: sliced.length === 0 ? 'feed_empty' : 'feed_results',
+        directResponseParams: sliced.length === 0 ? {} : { count: sliced.length }
       }
     }
 
     case 'search_news': {
       const query = String(args?.query || '').trim()
-      if (!query) return { ok: false, error: 'Termo de busca obrigatório.' }
+      if (!query) return { ok: false, errorCode: 'query_required' }
 
       // Search serves the cache immediately; the background refresh must not
       // block the answer because a full sync can outlive the caller timeout.
@@ -1253,10 +1257,10 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
         query,
         articles: sliced,
         total: matched.length,
-        directResponse: sliced.length === 0
-          ? `Nenhuma notícia encontrada para "${query}".`
-          : `Encontrei ${matched.length} notícia(s) sobre "${query}":\n` +
-            sliced.slice(0, 5).map((a, i) => `${i + 1}. **${a.title}** (${a.sourceName})`).join('\n')
+        directResponseCode: sliced.length === 0 ? 'search_empty' : 'search_results',
+        directResponseParams: sliced.length === 0
+          ? { query }
+          : { count: matched.length, query }
       }
     }
 
@@ -1275,20 +1279,7 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
         ? profile.interests
         : (['tecnologia', 'economia', 'mundo', 'ciencia'] as CanonicalTopic[])
 
-      const briefing: { topic: CanonicalTopic; topicLabel: string; articles: NewsArticle[] }[] = []
-
-      const topicLabels: Record<CanonicalTopic, string> = {
-        tecnologia: 'Tecnologia',
-        economia: 'Economia',
-        politica: 'Política',
-        ciencia: 'Ciência',
-        esportes: 'Esportes',
-        cultura: 'Cultura',
-        games: 'Games',
-        saude: 'Saúde',
-        mundo: 'Mundo',
-        geral: 'Geral'
-      }
+      const briefing: { topic: CanonicalTopic; articles: NewsArticle[] }[] = []
 
       // Score the whole corpus once and reuse it for every topic instead of
       // re-scoring thousands of articles per topic.
@@ -1301,26 +1292,17 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
         if (rankedForTopic.length > 0) {
           briefing.push({
             topic: t,
-            topicLabel: topicLabels[t] || t,
             articles: rankedForTopic.slice(0, limitPerTopic)
           })
         }
-      }
-
-      let summaryText = '📰 **Briefing Diário de Notícias**\n\n'
-      for (const section of briefing) {
-        summaryText += `### ${section.topicLabel}\n`
-        for (const art of section.articles) {
-          summaryText += `• **${art.title}** — _${art.sourceName}_\n`
-        }
-        summaryText += '\n'
       }
 
       return {
         ok: true,
         briefing,
         generatedAt: Date.now(),
-        directResponse: summaryText.trim()
+        directResponseCode: 'briefing_results',
+        directResponseParams: { count: briefing.length }
       }
     }
 
@@ -1342,19 +1324,23 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
 
     case 'add_custom_source': {
       const url = String(args?.url || '').trim()
-      if (!url) return { ok: false, error: 'URL é obrigatória.' }
+      if (!url) return { ok: false, errorCode: 'url_required' }
 
       const discovery = await discoverFeedUrl(url)
       if (!discovery.ok || !discovery.feeds || discovery.feeds.length === 0) {
         return {
           ok: false,
-          error: discovery.error || 'Nenhum feed encontrado.',
-          errorCode: discovery.errorCode || 'feed_not_found'
+          errorCode: discovery.errorCode || 'feed_not_found',
+          ...(discovery.errorParams ? { errorParams: discovery.errorParams } : {})
         }
       }
 
       const feedInfo = discovery.feeds[0]
-      const title = args?.title || feedInfo.title || 'Feed Personalizado'
+      let fallbackTitle = ''
+      try {
+        fallbackTitle = new URL(feedInfo.url).hostname.replace(/^www\./, '')
+      } catch {}
+      const title = args?.title || feedInfo.title || fallbackTitle || 'RSS'
       const language = args?.language || profile.languages[0] || 'pt-BR'
 
       const existing = (profile.customSources || []).find(
@@ -1368,7 +1354,8 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
         return {
           ok: true,
           source: existing,
-          directResponse: `Fonte "${existing.title}" já está cadastrada!`
+          directResponseCode: 'source_exists',
+          directResponseParams: { title: existing.title }
         }
       }
 
@@ -1396,13 +1383,14 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
         ok: true,
         source: newSource,
         fetchedCount: initialFetch.length,
-        directResponse: `Fonte "${title}" adicionada com sucesso!`
+        directResponseCode: 'source_added',
+        directResponseParams: { title }
       }
     }
 
     case 'save_article': {
       const articleId = String(args?.articleId || '')
-      if (!articleId) return { ok: false, error: 'ID do artigo obrigatório.' }
+      if (!articleId) return { ok: false, errorCode: 'article_id_required' }
 
       let article = inMemoryArticles.get(articleId)
       if (!article) {
@@ -1414,7 +1402,7 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
       }
 
       if (!article) {
-        return { ok: false, error: 'Artigo não encontrado.' }
+        return { ok: false, errorCode: 'article_not_found' }
       }
 
       const savedItem: SavedArticle = {
@@ -1433,16 +1421,17 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
       return {
         ok: true,
         saved: true,
-        directResponse: `Artigo "${article.title}" salvo com sucesso.`
+        directResponseCode: 'article_saved',
+        directResponseParams: { title: article.title }
       }
     }
 
     case 'remove_saved_article': {
       const articleId = String(args?.articleId || '')
-      if (!articleId) return { ok: false, error: 'ID do artigo obrigatório.' }
+      if (!articleId) return { ok: false, errorCode: 'article_id_required' }
 
       await storageBridge.collections.remove('saved_articles', { id: articleId })
-      return { ok: true, removed: true, directResponse: 'Artigo removido dos salvos.' }
+      return { ok: true, removed: true, directResponseCode: 'article_removed' }
     }
 
     case 'list_saved_articles': {
@@ -1479,7 +1468,7 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
 
     case 'set_article_feedback': {
       const articleId = String(args?.articleId || '').trim()
-      if (!articleId) return { ok: false, error: 'articleId obrigatório.' }
+      if (!articleId) return { ok: false, errorCode: 'article_id_required' }
 
       const requested = args?.type
       const type: 'like' | 'dislike' | null =
@@ -1546,7 +1535,12 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
           }
         } catch {}
       }
-      return { ok: true, clearedCount, directResponse: 'Cache de notícias limpo com sucesso.' }
+      return {
+        ok: true,
+        clearedCount,
+        directResponseCode: 'cache_cleared',
+        directResponseParams: { count: clearedCount }
+      }
     }
 
     case 'get_cache_stats': {
@@ -1599,7 +1593,7 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
     // errors, timeouts and redirect loops leave the embed blocked.
     case 'check_article_embed': {
       const url = String(args?.url || '').trim()
-      if (!url) return { ok: false, error: 'URL obrigatória.' }
+      if (!url) return { ok: false, errorCode: 'url_required' }
 
       const safeUrl = safeArticleUrl(url)
       if (!safeUrl) {
@@ -1723,7 +1717,7 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
     }
 
     default:
-      return { ok: false, error: `Ferramenta desconhecida: ${toolName}` }
+      return { ok: false, errorCode: 'unknown_tool', errorParams: { tool: toolName } }
   }
 }
 

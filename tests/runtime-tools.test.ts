@@ -124,21 +124,32 @@ describe('runtime tool handlers', () => {
     const feed = await runtime.executeTool('get_feed', { limit: 10 })
     expect(feed.ok).toBe(true)
     expect(feed.articles.map((a: NewsArticle) => a.id)).toContain('art-1')
+    expect(feed.directResponseCode).toBe('feed_results')
+    expect(feed.directResponseParams).toMatchObject({ count: 1 })
+    expect(feed.directResponse).toBeUndefined()
 
     const search = await runtime.executeTool('search_news', { query: 'chips' })
     expect(search.ok).toBe(true)
     expect(search.articles.map((a: NewsArticle) => a.id)).toContain('art-1')
+    expect(search.directResponseCode).toBe('search_results')
+    expect(search.directResponseParams).toMatchObject({ count: 1, query: 'chips' })
+    expect(search.directResponse).toBeUndefined()
   })
 
   it('saves, lists and removes an article', async () => {
     const saved = await runtime.executeTool('save_article', { articleId: 'art-1' })
     expect(saved.ok).toBe(true)
+    expect(saved.directResponseCode).toBe('article_saved')
+    expect(saved.directResponseParams).toEqual({ title: 'Nova tecnologia de chips chega ao mercado' })
+    expect(saved.directResponse).toBeUndefined()
 
     const list = await runtime.executeTool('list_saved_articles')
     expect(list.articles.map((a: NewsArticle) => a.id)).toContain('art-1')
 
     const removed = await runtime.executeTool('remove_saved_article', { articleId: 'art-1' })
     expect(removed.ok).toBe(true)
+    expect(removed.directResponseCode).toBe('article_removed')
+    expect(removed.directResponse).toBeUndefined()
     const after = await runtime.executeTool('list_saved_articles')
     expect(after.articles).toHaveLength(0)
   })
@@ -146,6 +157,8 @@ describe('runtime tool handlers', () => {
   it('rejects saving an unknown article', async () => {
     const res = await runtime.executeTool('save_article', { articleId: 'missing' })
     expect(res.ok).toBe(false)
+    expect(res.errorCode).toBe('article_not_found')
+    expect(res.error).toBeUndefined()
   })
 
   it('learns source, topic and term affinity from explicit feedback', async () => {
@@ -200,6 +213,12 @@ describe('runtime tool handlers', () => {
     const res = await runtime.executeTool('get_briefing', { limitPerTopic: 2 })
     expect(res.ok).toBe(true)
     expect(res.briefing.length).toBeGreaterThan(0)
+    expect(res.directResponseCode).toBe('briefing_results')
+    expect(res.directResponseParams).toMatchObject({ count: res.briefing.length })
+    expect(res.directResponse).toBeUndefined()
+    for (const section of res.briefing) {
+      expect('topicLabel' in section).toBe(false)
+    }
   })
 
   it('prunes old articles from the cache and keeps fresh ones', async () => {
@@ -225,7 +244,49 @@ describe('runtime tool handlers', () => {
     const res = await runtime.executeTool('get_ticker_data')
     expect(res.ok).toBe(true)
     expect(Array.isArray(res.items)).toBe(true)
-    const hasPoll = res.items.some((i: any) => i.label === 'PESQUISA')
-    expect(hasPoll).toBe(true)
+    const pollItem = res.items.find((i: any) => i.type === 'poll')
+    expect(pollItem?.labelKey).toBe('app.ticker.poll')
+    expect(pollItem?.label).toBeUndefined()
+    expect(res.items.some((i: any) => i.label === 'PESQUISA')).toBe(false)
+  })
+
+  it('returns localizable error codes instead of hardcoded pt-BR messages', async () => {
+    const search = await runtime.executeTool('search_news', {})
+    expect(search).toMatchObject({ ok: false, errorCode: 'query_required' })
+    expect(search.error).toBeUndefined()
+
+    const save = await runtime.executeTool('save_article', {})
+    expect(save).toMatchObject({ ok: false, errorCode: 'article_id_required' })
+
+    const embed = await runtime.executeTool('check_article_embed', {})
+    expect(embed).toMatchObject({ ok: false, errorCode: 'url_required' })
+
+    const unknown = await runtime.executeTool('does_not_exist', {})
+    expect(unknown).toMatchObject({
+      ok: false,
+      errorCode: 'unknown_tool',
+      errorParams: { tool: 'does_not_exist' }
+    })
+    expect(unknown.error).toBeUndefined()
+
+    const privateSource = await runtime.executeTool('add_custom_source', { url: 'http://127.0.0.1/feed' })
+    expect(privateSource).toMatchObject({ ok: false, errorCode: 'private_url' })
+    expect(privateSource.error).toBeUndefined()
+
+    const emptySource = await runtime.executeTool('add_custom_source', { url: '' })
+    expect(emptySource).toMatchObject({ ok: false, errorCode: 'url_required' })
+
+    const failedDiscovery = await runtime.executeTool('add_custom_source', { url: 'https://example.com' })
+    expect(failedDiscovery.ok).toBe(false)
+    expect(failedDiscovery.errorCode).toBe('discovery_failed')
+    expect(failedDiscovery.error).toBeUndefined()
+  })
+
+  it('returns a localizable code when clearing the cache', async () => {
+    const res = await runtime.executeTool('clear_cache')
+    expect(res.ok).toBe(true)
+    expect(res.directResponseCode).toBe('cache_cleared')
+    expect(res.directResponseParams).toMatchObject({ count: expect.any(Number) })
+    expect(res.directResponse).toBeUndefined()
   })
 })
