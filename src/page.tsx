@@ -115,6 +115,39 @@ export function openArticleFromDeepLink(
   return true
 }
 
+type FocusReturnTarget = { kind: 'article'; key: string } | { kind: 'settings' }
+
+function focusFirstControl(container: HTMLElement | null): void {
+  if (!container || typeof document === 'undefined') return
+  const active = document.activeElement
+  if (active && active !== document.body && container.contains(active)) return
+  const control = container.querySelector<HTMLElement>(
+    'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+  )
+  control?.focus()
+}
+
+function restoreFocusTarget(target: FocusReturnTarget | null): void {
+  if (!target || typeof document === 'undefined') return
+  if (target.kind === 'settings') {
+    const trigger = document.querySelector<HTMLElement>('[data-settings-trigger]')
+    if (trigger) {
+      trigger.focus()
+      return
+    }
+  } else {
+    const triggers = document.querySelectorAll<HTMLElement>('[data-article-trigger]')
+    for (const trigger of Array.from(triggers)) {
+      if (trigger.dataset.articleTrigger === target.key) {
+        trigger.focus()
+        return
+      }
+    }
+  }
+  const pageStart = document.querySelector<HTMLElement>('[data-page-start]')
+  pageStart?.focus()
+}
+
 export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsActive }) => {
   const isPageActive = useExtensionVisibility(propIsActive, 'momai-noticias')
   const { t } = useExtensionLocale()
@@ -165,6 +198,13 @@ export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsAct
   const lastAppliedFeedKeyRef = useRef<string | null>(null)
   const savingInFlightRef = useRef<Set<string>>(new Set())
   const feedbackInFlightRef = useRef<Set<string>>(new Set())
+  const readerContainerRef = useRef<HTMLDivElement>(null)
+  const settingsContainerRef = useRef<HTMLDivElement>(null)
+  const onboardingContainerRef = useRef<HTMLDivElement>(null)
+  const focusReturnRef = useRef<FocusReturnTarget | null>(null)
+  const wasReaderOpenRef = useRef(false)
+  const wasSettingsOpenRef = useRef(false)
+  const wasOnboardingOpenRef = useRef(false)
 
   // Articles saved from the chat panel or by the assistant arrive through this
   // event; refresh the list so the saved counter never goes stale. The host
@@ -201,6 +241,7 @@ export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsAct
         if (customEv.detail?.state?.article) {
           const article = sanitizeIncomingArticle(customEv.detail.state.article)
           if (article) {
+            focusReturnRef.current = { kind: 'article', key: article.id || article.url }
             setSelectedArticle(article)
             setShowSettings(false)
             setShowOnboarding(false)
@@ -220,6 +261,7 @@ export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsAct
     const checkPendingArticle = () => {
       const pending = consumePendingArticle()
       if (pending) {
+        focusReturnRef.current = { kind: 'article', key: pending.id || pending.url }
         setSelectedArticle(pending)
         setShowSettings(false)
         setShowOnboarding(false)
@@ -525,6 +567,7 @@ export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsAct
   )
 
   const handleArticleClick = useCallback((article: NewsArticle) => {
+    focusReturnRef.current = { kind: 'article', key: article.id || article.url }
     setSelectedArticle(article)
     void (async () => {
       try {
@@ -625,43 +668,99 @@ export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsAct
     }
   }
 
+  const openSettings = () => {
+    focusReturnRef.current = { kind: 'settings' }
+    setShowSettings(true)
+  }
+
+  useEffect(() => {
+    if (showOnboarding) {
+      wasOnboardingOpenRef.current = true
+      focusFirstControl(onboardingContainerRef.current)
+      return
+    }
+    if (wasOnboardingOpenRef.current) {
+      wasOnboardingOpenRef.current = false
+      if (typeof document !== 'undefined') {
+        const active = document.activeElement
+        if (!active || active === document.body) {
+          document.querySelector<HTMLElement>('[data-page-start]')?.focus()
+        }
+      }
+    }
+  }, [showOnboarding])
+
+  useEffect(() => {
+    if (showSettings) {
+      wasSettingsOpenRef.current = true
+      focusFirstControl(settingsContainerRef.current)
+      return
+    }
+    if (wasSettingsOpenRef.current) {
+      wasSettingsOpenRef.current = false
+      if (!showOnboarding) {
+        restoreFocusTarget(focusReturnRef.current)
+      }
+      focusReturnRef.current = null
+    }
+  }, [showSettings, showOnboarding])
+
+  useEffect(() => {
+    if (selectedArticle) {
+      wasReaderOpenRef.current = true
+      focusFirstControl(readerContainerRef.current)
+      return
+    }
+    if (wasReaderOpenRef.current) {
+      wasReaderOpenRef.current = false
+      restoreFocusTarget(focusReturnRef.current)
+      focusReturnRef.current = null
+    }
+  }, [selectedArticle])
+
   if (showOnboarding) {
     return (
-      <OnboardingModal
-        initialProfile={profile}
-        curatedSources={curatedSources}
-        onComplete={handleOnboardingComplete}
-      />
+      <div ref={onboardingContainerRef} className="w-full h-full">
+        <OnboardingModal
+          initialProfile={profile}
+          curatedSources={curatedSources}
+          onComplete={handleOnboardingComplete}
+        />
+      </div>
     )
   }
 
   // Full-Screen Settings View
   if (showSettings) {
     return (
-      <SourcesSettingsModal
-        profile={profile}
-        curatedSources={curatedSources}
-        onSave={handleSettingsSave}
-        onResetOnboarding={() => {
-          setShowSettings(false)
-          setShowOnboarding(true)
-        }}
-        onClose={() => setShowSettings(false)}
-      />
+      <div ref={settingsContainerRef} className="w-full h-full">
+        <SourcesSettingsModal
+          profile={profile}
+          curatedSources={curatedSources}
+          onSave={handleSettingsSave}
+          onResetOnboarding={() => {
+            setShowSettings(false)
+            setShowOnboarding(true)
+          }}
+          onClose={() => setShowSettings(false)}
+        />
+      </div>
     )
   }
 
   // In-App Article Full-Screen Reader
   if (selectedArticle) {
     return (
-      <ArticleReaderView
-        article={selectedArticle}
-        isSaved={savedArticleIds.has(selectedArticle.id) || savedArticleIds.has(selectedArticle.url)}
-        feedback={feedback[selectedArticle.id] || null}
-        onFeedback={handleFeedback}
-        onToggleSave={handleToggleSave}
-        onBack={() => setSelectedArticle(null)}
-      />
+      <div ref={readerContainerRef} className="w-full h-full">
+        <ArticleReaderView
+          article={selectedArticle}
+          isSaved={savedArticleIds.has(selectedArticle.id) || savedArticleIds.has(selectedArticle.url)}
+          feedback={feedback[selectedArticle.id] || null}
+          onFeedback={handleFeedback}
+          onToggleSave={handleToggleSave}
+          onBack={() => setSelectedArticle(null)}
+        />
+      </div>
     )
   }
 
@@ -695,25 +794,31 @@ export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsAct
         onTabChange={handleTabChange}
         onRefresh={handleRefresh}
         isRefreshing={isRefreshing}
-        onOpenSettings={() => setShowSettings(true)}
+        onOpenSettings={openSettings}
         savedCount={savedArticles.length}
         onArticleClick={handleArticleClick}
         onQuoteClick={handleQuoteClick}
       />
 
       {/* Main Content Area */}
-      <main className="flex-1">
+      <main className="flex-1" aria-busy={isLoading}>
         {profileError ? (
-          <div className="flex flex-col items-center justify-center p-8 text-center max-w-md mx-auto mt-8 bg-card border border-border rounded-2xl shadow-xs">
+          <div
+            role="alert"
+            className="flex flex-col items-center justify-center p-8 text-center max-w-md mx-auto mt-8 bg-card border border-border rounded-2xl shadow-xs"
+          >
             <p role="alert" className="text-accent font-semibold mb-4">{profileError}</p>
-            <button onClick={() => void handleRetryProfile()} className={THEME_CLASSES.buttonPrimary}>
+            <button type="button" onClick={() => void handleRetryProfile()} className={THEME_CLASSES.buttonPrimary}>
               {t('app.retry')}
             </button>
           </div>
         ) : error ? (
-          <div className="flex flex-col items-center justify-center p-8 text-center max-w-md mx-auto mt-8 bg-card border border-border rounded-2xl shadow-xs">
+          <div
+            role="alert"
+            className="flex flex-col items-center justify-center p-8 text-center max-w-md mx-auto mt-8 bg-card border border-border rounded-2xl shadow-xs"
+          >
             <p className="text-accent font-semibold mb-4">{error}</p>
-            <button onClick={() => loadArticles()} className={THEME_CLASSES.buttonPrimary}>
+            <button type="button" onClick={() => loadArticles()} className={THEME_CLASSES.buttonPrimary}>
               {t('app.retry')}
             </button>
           </div>

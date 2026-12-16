@@ -4,6 +4,7 @@
 import React from 'react'
 import type { NewsArticle } from '../services/types'
 import { useExtensionLocale, formatRelativeTime } from '../services/i18n'
+import { THEME_CLASSES } from '../services/theme'
 
 interface NewsReadAlsoProps {
   articles: NewsArticle[]
@@ -27,8 +28,10 @@ export const NewsReadAlso: React.FC<NewsReadAlsoProps> = ({ articles, onArticleC
         {articles.map((article) => (
           <button
             key={article.id || article.url}
+            type="button"
             onClick={() => onArticleClick(article)}
-            className="group block w-full text-left py-3 px-2.5 -mx-2.5 rounded-lg border-b border-border/60 transition-all duration-200 ease-out hover:bg-sidebar/40"
+            data-article-trigger={article.id || article.url}
+            className={`group block w-full text-left py-3 px-2.5 -mx-2.5 rounded-lg border-b border-border/60 transition-all duration-200 ease-out hover:bg-sidebar/40 ${THEME_CLASSES.focusRing}`}
           >
             <h3 className="text-[13px] font-semibold leading-snug text-text transition-all duration-200 ease-out group-hover:translate-x-1 group-hover:underline group-hover:decoration-text/40 group-hover:underline-offset-4 line-clamp-2">
               {article.title}

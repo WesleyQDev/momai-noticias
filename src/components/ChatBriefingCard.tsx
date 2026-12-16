@@ -6,6 +6,7 @@ import { navigateTo } from '../registry-bridge'
 import { THEME_CLASSES } from '../services/theme'
 import { getProxiedImageUrl } from '../services/image-proxy-url'
 import { safeArticleUrl } from '../services/safe-url'
+import { buildImageResetKey } from '../services/image-key'
 
 export const ChatBriefingCard: React.FC<{ data?: BriefingResponse }> = ({ data }) => {
   const { t, locale } = useExtensionLocale()
@@ -61,7 +62,7 @@ export const ChatBriefingCard: React.FC<{ data?: BriefingResponse }> = ({ data }
             <div className="space-y-1 pl-2">
               {section.articles.map((art, artIndex) => {
                 const imageUrl = getProxiedImageUrl(art.image)
-                const imageKey = art.id || art.url
+                const imageKey = buildImageResetKey(art.id, art.url, imageUrl)
                 const showPhoto = artIndex === 0 && Boolean(imageUrl) && !brokenImageKeys.has(imageKey)
                 const safeUrl = safeArticleUrl(art.url)
                 return showPhoto ? (
@@ -70,7 +71,7 @@ export const ChatBriefingCard: React.FC<{ data?: BriefingResponse }> = ({ data }
                     href={safeUrl ?? undefined}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="block group rounded bg-sidebar hover:bg-input transition-colors overflow-hidden"
+                    className={`block group rounded bg-sidebar hover:bg-input transition-colors overflow-hidden ${THEME_CLASSES.focusRing}`}
                   >
                     <div className="overflow-hidden">
                       <img
@@ -103,7 +104,7 @@ export const ChatBriefingCard: React.FC<{ data?: BriefingResponse }> = ({ data }
                   href={safeUrl ?? undefined}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="block group p-1.5 rounded bg-sidebar hover:bg-input transition-colors"
+                  className={`block group p-1.5 rounded bg-sidebar hover:bg-input transition-colors ${THEME_CLASSES.focusRing}`}
                 >
                   <div className="font-medium text-text transition-all duration-200 group-hover:translate-x-1 group-hover:underline group-hover:decoration-text/40 group-hover:underline-offset-2 line-clamp-1">
                     {art.title}
