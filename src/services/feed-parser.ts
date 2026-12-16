@@ -3,6 +3,10 @@ import { createHash } from 'node:crypto'
 import { XMLParser } from 'fast-xml-parser'
 import type { NewsArticle, FeedSource } from './types'
 import { classifyTextToTopics } from './categories.ts'
+import { isPrivateNetworkUrl } from './url-safety.ts'
+
+export const MAX_FEED_ITEMS = 200
+export const MAX_FEED_XML_BYTES = 5 * 1024 * 1024
 
 export function sanitizeUrl(rawUrl: string): string {
   if (!rawUrl || typeof rawUrl !== 'string') return ''
@@ -81,6 +85,16 @@ const HTML_ENTITIES: Record<string, string> = {
   '&rdquo;': '”'
 }
 
+function decodeNumericEntity(codePoint: number): string {
+  if (!Number.isInteger(codePoint) || codePoint < 0 || codePoint > 0x10ffff) return ''
+  if (codePoint >= 0xd800 && codePoint <= 0xdfff) return ''
+  try {
+    return String.fromCodePoint(codePoint)
+  } catch {
+    return ''
+  }
+}
+
 export function stripHtml(htmlStr: string): string {
   if (!htmlStr || typeof htmlStr !== 'string') return ''
   let clean = htmlStr
@@ -93,14 +107,11 @@ export function stripHtml(htmlStr: string): string {
     clean = clean.split(entity).join(replacement)
   }
 
-  // Handle decimal &#227; and hex &#xE3; entities
+  // Handle decimal &#227; and hex &#xE3; entities, including code points
+  // above the BMP (e.g. emoji).
   clean = clean
-    .replace(/&#(\d+);/g, (_, dec) => {
-      try { return String.fromCharCode(parseInt(dec, 10)) } catch { return '' }
-    })
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => {
-      try { return String.fromCharCode(parseInt(hex, 16)) } catch { return '' }
-    })
+    .replace(/&#(\d+);/g, (_, dec) => decodeNumericEntity(parseInt(dec, 10)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => decodeNumericEntity(parseInt(hex, 16)))
 
   // Strip media and formatting tags that may have been entity-escaped (e.g. &lt;img ...&gt;)
   clean = clean.replace(/<\/?(img|picture|source|figure|figcaption|a|p|div|span|br|iframe)[^>]*>/gi, ' ')
@@ -112,11 +123,44 @@ export function stripHtml(htmlStr: string): string {
 import { upgradeImageUrl } from './image-utils.ts'
 export { upgradeImageUrl }
 
+function resolveImageUrl(rawUrl: string, baseUrl?: string): string | undefined {
+  if (!rawUrl || typeof rawUrl !== 'string') return undefined
+  const trimmed = rawUrl.trim().replace(/&amp;/g, '&')
+  if (!trimmed) return undefined
+  if (/^(?:data|javascript|vbscript|file|blob):/i.test(trimmed)) return undefined
+  try {
+    let parsed: URL
+    if (trimmed.startsWith('//')) {
+      parsed = baseUrl ? new URL(trimmed, baseUrl) : new URL(`https:${trimmed}`)
+    } else if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
+      parsed = new URL(trimmed)
+    } else if (baseUrl) {
+      parsed = new URL(trimmed, baseUrl)
+    } else {
+      return undefined
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined
+    if (!parsed.hostname) return undefined
+    if (parsed.username || parsed.password) return undefined
+    const resolved = parsed.toString()
+    if (isPrivateNetworkUrl(resolved)) return undefined
+    return resolved
+  } catch {
+    return undefined
+  }
+}
+
+function upgradeResolvedImageUrl(url: string, baseUrl?: string): string | undefined {
+  const resolved = resolveImageUrl(url, baseUrl)
+  return resolved ? upgradeImageUrl(resolved) : undefined
+}
+
 export function extractMediaImage(
   mediaContent: any,
   mediaThumbnail: any,
   enclosure: any,
-  rawSummary: string
+  rawSummary: string,
+  baseUrl?: string
 ): string | undefined {
   // 1. media:content (array or single object)
   if (mediaContent) {
@@ -124,7 +168,7 @@ export function extractMediaImage(
     const imageItems = list.filter((m: any) => {
       const type = String(m?.['@_type'] || '')
       const medium = String(m?.['@_medium'] || '')
-      const url = extractStringValue(m?.['@_url'] || m?.['#text'] || '')
+      const url = extractStringValue(m?.['@_url'] || m?.['@_href'] || m?.['#text'] || '')
       if (!url) return false
       if (medium === 'video' || medium === 'audio') return false
       if (type.startsWith('video/') || type.startsWith('audio/')) return false
@@ -136,26 +180,30 @@ export function extractMediaImage(
         const wB = parseInt(b?.['@_width'] || '0', 10) || 0
         return wB - wA
       })
-      const url = extractStringValue(imageItems[0]?.['@_url'] || imageItems[0]?.['#text'] || '')
+      const url = extractStringValue(
+        imageItems[0]?.['@_url'] || imageItems[0]?.['@_href'] || imageItems[0]?.['#text'] || ''
+      )
       if (url) {
-        const upgraded = upgradeImageUrl(url)
+        const upgraded = upgradeResolvedImageUrl(url, baseUrl)
         if (upgraded) return upgraded
       }
     }
   }
 
-  // 2. enclosure
+  // 2. enclosure (RSS uses @_url, Atom uses @_href on rel="enclosure" links)
   if (enclosure) {
     const list = Array.isArray(enclosure) ? enclosure : [enclosure]
     const imageEnclosure = list.find((e: any) => {
       const type = String(e?.['@_type'] || '')
-      const url = extractStringValue(e?.['@_url'] || '')
-      return type.startsWith('image/') || /\.(jpe?g|png|webp|gif)$/i.test(url)
+      const url = extractStringValue(e?.['@_url'] || e?.['@_href'] || '')
+      return type.startsWith('image/') || /\.(jpe?g|png|webp|gif|avif)(?:\?|$)/i.test(url)
     })
     if (imageEnclosure) {
-      const url = extractStringValue(imageEnclosure['@_url'] || imageEnclosure['#text'] || '')
+      const url = extractStringValue(
+        imageEnclosure['@_url'] || imageEnclosure['@_href'] || imageEnclosure['#text'] || ''
+      )
       if (url) {
-        const upgraded = upgradeImageUrl(url)
+        const upgraded = upgradeResolvedImageUrl(url, baseUrl)
         if (upgraded) return upgraded
       }
     }
@@ -169,15 +217,15 @@ export function extractMediaImage(
       const wB = parseInt(b?.['@_width'] || '0', 10) || 0
       return wB - wA
     })
-    const url = extractStringValue(list[0]?.['@_url'] || list[0]?.['#text'] || '')
+    const url = extractStringValue(list[0]?.['@_url'] || list[0]?.['@_href'] || list[0]?.['#text'] || '')
     if (url) {
-      const upgraded = upgradeImageUrl(url)
+      const upgraded = upgradeResolvedImageUrl(url, baseUrl)
       if (upgraded) return upgraded
     }
   }
 
   // 4. HTML description / content
-  const htmlImg = extractImageFromHtml(rawSummary)
+  const htmlImg = extractImageFromHtml(rawSummary, baseUrl)
   if (htmlImg) {
     const upgraded = upgradeImageUrl(htmlImg)
     if (upgraded) return upgraded
@@ -186,13 +234,32 @@ export function extractMediaImage(
   return undefined
 }
 
-export function extractImageFromHtml(htmlStr: string): string | undefined {
+function extractTagAttribute(tag: string, names: string[]): string | undefined {
+  for (const name of names) {
+    const match = tag.match(new RegExp(`\\b${name}\\s*=\\s*["']([^"']+)["']`, 'i'))
+    if (match && match[1] && match[1].trim()) return match[1].trim()
+  }
+  return undefined
+}
+
+export function extractImageFromHtml(htmlStr: string, baseUrl?: string): string | undefined {
   if (!htmlStr || typeof htmlStr !== 'string') return undefined
-  const match = htmlStr.match(/<img[^>]+src=["']([^"']+)["']/i)
-  if (match && match[1]) {
-    const url = match[1].trim()
-    if (url.startsWith('http://') || url.startsWith('https://')) {
-      return url
+  const imgTags = htmlStr.match(/<img\b[^>]*>/gi)
+  if (!imgTags) return undefined
+  for (const tag of imgTags) {
+    const candidates: string[] = []
+    const lazySrc = extractTagAttribute(tag, ['data-src', 'data-lazy-src', 'data-original'])
+    if (lazySrc) candidates.push(lazySrc)
+    const src = extractTagAttribute(tag, ['src'])
+    if (src) candidates.push(src)
+    const srcset = extractTagAttribute(tag, ['srcset', 'data-srcset'])
+    if (srcset) {
+      const firstCandidate = srcset.split(',')[0]?.trim().split(/\s+/)[0]
+      if (firstCandidate) candidates.push(firstCandidate)
+    }
+    for (const candidate of candidates) {
+      const resolved = resolveImageUrl(candidate, baseUrl)
+      if (resolved) return resolved
     }
   }
   return undefined
@@ -223,21 +290,21 @@ export function decodeFeedBuffer(buffer: Buffer, contentType = ''): string {
     }
   }
 
-  let xml = isIso
-    ? new TextDecoder('iso-8859-1').decode(buffer)
-    : new TextDecoder('utf-8').decode(buffer)
-
-  // Fallback if UTF-8 decode produced replacement characters
-  if (xml.includes('\uFFFD') && !isIso) {
-    try {
-      const fallback = new TextDecoder('iso-8859-1').decode(buffer)
-      if (!fallback.includes('\uFFFD')) {
-        xml = fallback
-      }
-    } catch {}
+  if (isIso) {
+    return new TextDecoder('iso-8859-1').decode(buffer)
   }
 
-  return xml
+  // Decode as strict UTF-8 so malformed byte sequences fall back to latin1
+  // while legitimate U+FFFD characters remain untouched.
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(buffer)
+  } catch {
+    try {
+      return new TextDecoder('iso-8859-1').decode(buffer)
+    } catch {
+      return new TextDecoder('utf-8').decode(buffer)
+    }
+  }
 }
 
 export function extractStringValue(val: any): string {
@@ -264,6 +331,7 @@ function buildArticleId(guid: string, sourceId?: string): string {
 
 export function parseFeedXml(xmlContent: string, source: Partial<FeedSource>): NewsArticle[] {
   if (!xmlContent || typeof xmlContent !== 'string') return []
+  if (Buffer.byteLength(xmlContent, 'utf8') > MAX_FEED_XML_BYTES) return []
 
   const parsed = xmlParser.parse(xmlContent)
   const articles: NewsArticle[] = []
@@ -275,6 +343,7 @@ export function parseFeedXml(xmlContent: string, source: Partial<FeedSource>): N
     const items = Array.isArray(rawItems) ? rawItems : [rawItems]
 
     for (const item of items) {
+      if (articles.length >= MAX_FEED_ITEMS) break
       if (!item) continue
 
       const rawTitle = extractStringValue(item.title)
@@ -293,7 +362,13 @@ export function parseFeedXml(xmlContent: string, source: Partial<FeedSource>): N
       const summary = stripHtml(rawSummary).slice(0, 320)
 
       // Media / Image detection
-      const image = extractMediaImage(item['media:content'], item['media:thumbnail'], item.enclosure, rawContent || rawSummary)
+      const image = extractMediaImage(
+        item['media:content'],
+        item['media:thumbnail'],
+        item.enclosure,
+        rawContent || rawSummary,
+        url
+      )
 
       // Categories
       const rawCategories = item.category ? (Array.isArray(item.category) ? item.category : [item.category]) : []
@@ -331,6 +406,7 @@ export function parseFeedXml(xmlContent: string, source: Partial<FeedSource>): N
     const entries = Array.isArray(rawEntries) ? rawEntries : [rawEntries]
 
     for (const entry of entries) {
+      if (articles.length >= MAX_FEED_ITEMS) break
       if (!entry) continue
 
       const rawTitle = extractStringValue(entry.title)
@@ -350,9 +426,36 @@ export function parseFeedXml(xmlContent: string, source: Partial<FeedSource>): N
       if (!url) continue
 
       const rawSummary = extractStringValue(entry.summary || entry.content || '')
+      const rawContent = extractStringValue(entry.content || entry.summary || '')
       const summary = stripHtml(rawSummary).slice(0, 320)
 
-      const image = extractMediaImage(entry['media:content'], entry['media:thumbnail'], entry.enclosure || entry.link, rawSummary)
+      // Atom enclosures are <link rel="enclosure" href="..."> (or image-typed
+      // links); passing every alternate link here used to be a dead path.
+      let atomEnclosure: any = entry.enclosure
+      if (!atomEnclosure) {
+        if (Array.isArray(entry.link)) {
+          const links = entry.link.filter(
+            (l: any) =>
+              l?.['@_rel'] === 'enclosure' || String(l?.['@_type'] || '').toLowerCase().startsWith('image/')
+          )
+          if (links.length > 0) atomEnclosure = links
+        } else if (
+          entry.link &&
+          typeof entry.link === 'object' &&
+          (entry.link['@_rel'] === 'enclosure' ||
+            String(entry.link['@_type'] || '').toLowerCase().startsWith('image/'))
+        ) {
+          atomEnclosure = entry.link
+        }
+      }
+
+      const image = extractMediaImage(
+        entry['media:content'],
+        entry['media:thumbnail'],
+        atomEnclosure,
+        rawContent || rawSummary,
+        url
+      )
 
       const rawCats = entry.category ? (Array.isArray(entry.category) ? entry.category : [entry.category]) : []
       const categories = rawCats.map((c: any) => extractStringValue(c?.['@_term'] || c?.['@_label'] || c)).filter(Boolean)
