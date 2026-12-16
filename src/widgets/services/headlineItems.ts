@@ -1,4 +1,5 @@
 import { upgradeImageUrl } from '../../services/image-utils'
+import { safeArticleUrl } from '../../services/safe-url'
 import type { CanonicalTopic, NewsArticle } from '../../services/types'
 
 export interface HeadlineRow {
@@ -51,7 +52,7 @@ export function mapHeadlineItems(articles: FeedArticleShape[]): HeadlineRow[] {
     const fullArticle: NewsArticle = {
       id,
       title,
-      url: String(article.url ?? ''),
+      url: safeArticleUrl(article.url) ?? '',
       summary: String(article.summary ?? ''),
       image: cleanImage,
       publishedAt: Number(article.publishedAt ?? 0),

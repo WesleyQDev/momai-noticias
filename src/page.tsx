@@ -8,6 +8,7 @@ import { newsApi } from './services/api'
 import { useFeedPagination } from './hooks/useFeedPagination'
 import { useExtensionLocale } from './services/i18n'
 import { THEME_CLASSES } from './services/theme'
+import { safeArticleUrl } from './services/safe-url'
 import type { NewsArticle, SavedArticle, UserProfile, FeedSource, ArticleFeedback } from './services/types'
 import { DEFAULT_USER_PROFILE } from './services/types'
 import { NewsHeader } from './components/NewsHeader'
@@ -18,6 +19,50 @@ import { SavedArticlesView } from './components/SavedArticlesView'
 import { OnboardingModal } from './components/OnboardingModal'
 import { SourcesSettingsModal } from './components/SourcesSettingsModal'
 import { ArticleReaderView } from './components/ArticleReaderView'
+
+// Articles can arrive from widgets, session storage, deep links and host
+// events. Never trust their URL or shape: only public http(s) URLs open the
+// reader, and all fields are rebuilt explicitly.
+export function sanitizeIncomingArticle(raw: unknown): NewsArticle | null {
+  if (!raw || typeof raw !== 'object') return null
+  const value = raw as Record<string, unknown>
+  const url = safeArticleUrl(value.url)
+  if (!url) return null
+  const id = typeof value.id === 'string' ? value.id : ''
+  const title = typeof value.title === 'string' ? value.title : ''
+  if (!id && !title) return null
+
+  const categories = Array.isArray(value.categories)
+    ? value.categories.filter((item): item is string => typeof item === 'string')
+    : []
+  const canonicalTopics = Array.isArray(value.canonicalTopics)
+    ? value.canonicalTopics.filter(
+        (item): item is NewsArticle['canonicalTopics'][number] => typeof item === 'string'
+      )
+    : []
+
+  return {
+    id,
+    title,
+    url,
+    summary: typeof value.summary === 'string' ? value.summary : '',
+    image: typeof value.image === 'string' ? value.image : undefined,
+    publishedAt:
+      typeof value.publishedAt === 'number' && Number.isFinite(value.publishedAt)
+        ? value.publishedAt
+        : 0,
+    categories,
+    canonicalTopics,
+    sourceId: typeof value.sourceId === 'string' ? value.sourceId : '',
+    sourceName: typeof value.sourceName === 'string' ? value.sourceName : '',
+    language: typeof value.language === 'string' ? value.language : 'pt-BR',
+    author: typeof value.author === 'string' ? value.author : undefined,
+    score:
+      typeof value.score === 'number' && Number.isFinite(value.score)
+        ? value.score
+        : undefined
+  }
+}
 
 export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsActive }) => {
   const isPageActive = useExtensionVisibility(propIsActive, 'momai-noticias')
@@ -88,9 +133,12 @@ export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsAct
         customEv.detail?.extensionId === 'momai-noticias'
       ) {
         if (customEv.detail?.state?.article) {
-          setSelectedArticle(customEv.detail.state.article)
-          setShowSettings(false)
-          setShowOnboarding(false)
+          const article = sanitizeIncomingArticle(customEv.detail.state.article)
+          if (article) {
+            setSelectedArticle(article)
+            setShowSettings(false)
+            setShowOnboarding(false)
+          }
           return
         }
         setSelectedArticle(null)
@@ -108,8 +156,8 @@ export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsAct
         const stored = sessionStorage.getItem('momai_noticias_pending_article')
         if (stored) {
           sessionStorage.removeItem('momai_noticias_pending_article')
-          const parsed = JSON.parse(stored) as NewsArticle
-          if (parsed && (parsed.id || parsed.url || parsed.title)) {
+          const parsed = sanitizeIncomingArticle(JSON.parse(stored))
+          if (parsed) {
             setSelectedArticle(parsed)
             setShowSettings(false)
             setShowOnboarding(false)
@@ -124,8 +172,9 @@ export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsAct
 
     const handleOpenArticle = (e: Event) => {
       const customEv = e as CustomEvent<{ article?: NewsArticle }>
-      if (customEv.detail?.article) {
-        setSelectedArticle(customEv.detail.article)
+      const article = sanitizeIncomingArticle(customEv.detail?.article)
+      if (article) {
+        setSelectedArticle(article)
         setShowSettings(false)
         setShowOnboarding(false)
       }

@@ -5,6 +5,7 @@ import { useExtensionLocale, formatRelativeTime } from '../services/i18n'
 import { navigateTo } from '../registry-bridge'
 import { THEME_CLASSES } from '../services/theme'
 import { getProxiedImageUrl } from '../services/image-proxy-url'
+import { safeArticleUrl } from '../services/safe-url'
 
 export const ChatBriefingCard: React.FC<{ data?: BriefingResponse }> = ({ data }) => {
   const { t } = useExtensionLocale()
@@ -44,10 +45,11 @@ export const ChatBriefingCard: React.FC<{ data?: BriefingResponse }> = ({ data }
                 const imageUrl = getProxiedImageUrl(art.image)
                 const imageKey = art.id || art.url
                 const showPhoto = artIndex === 0 && Boolean(imageUrl) && !brokenImageKeys.has(imageKey)
+                const safeUrl = safeArticleUrl(art.url)
                 return showPhoto ? (
                   <a
                     key={art.id || art.url}
-                    href={art.url}
+                    href={safeUrl ?? undefined}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="block group rounded bg-sidebar hover:bg-input transition-colors overflow-hidden"
@@ -80,7 +82,7 @@ export const ChatBriefingCard: React.FC<{ data?: BriefingResponse }> = ({ data }
                 ) : (
                 <a
                   key={art.id || art.url}
-                  href={art.url}
+                  href={safeUrl ?? undefined}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="block group p-1.5 rounded bg-sidebar hover:bg-input transition-colors"
