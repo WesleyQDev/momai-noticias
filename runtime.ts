@@ -14,7 +14,12 @@ import { evaluateEmbedPolicy } from './src/services/embed-policy.ts'
 import { buildFeedMix, spreadSameCategory, ensureFirstOfTopicHasPhoto } from './src/services/feed-mix.ts'
 import { extractInterestTerms } from './src/services/interest-terms.ts'
 import { classifyTextToTopics } from './src/services/categories.ts'
-import { resolveUserProfile, mergeCustomSources } from './src/services/profile.ts'
+import {
+  resolveUserProfile,
+  mergeCustomSources,
+  sanitizeProfileUpdates,
+  clampRetentionDays
+} from './src/services/profile.ts'
 import { isPrivateNetworkUrl } from './src/services/url-safety.ts'
 import { fetchMarketQuotes, extractTickerArticles, buildTickerFeed } from './src/services/market-ticker.ts'
 import type { NewsArticle, FeedSource, UserProfile, CanonicalTopic, SavedArticle } from './src/services/types.ts'
@@ -356,11 +361,13 @@ function emitBreakingAlert(profile: UserProfile, articles: NewsArticle[]): void 
   const followed = new Set(profile.followedSources || [])
   if (followed.size === 0) return
 
-  const cutoff = Date.now() - BREAKING_ALERT_WINDOW_MS
+  const now = Date.now()
+  const cutoff = now - BREAKING_ALERT_WINDOW_MS
   let candidate: NewsArticle | null = null
   for (const article of articles) {
     if (!article.id || !followed.has(article.sourceId)) continue
-    if (!article.publishedAt || article.publishedAt < cutoff) continue
+    // Future-dated entries are not trusted as breaking news.
+    if (!article.publishedAt || article.publishedAt > now || article.publishedAt < cutoff) continue
     if (emittedBreakingIds.has(article.id)) continue
     if (!candidate || article.publishedAt > candidate.publishedAt) candidate = article
   }
@@ -465,14 +472,26 @@ function syncActiveFeeds(force = false): Promise<void> {
   return syncInFlight
 }
 
+// Effective timestamp used for retention/pruning. Missing or future published
+// dates are not trusted as "forever fresh": fall back to the fetch timestamp
+// (or 0 when neither is usable, so the entry is pruned).
+function effectiveArticleTimestamp(article: NewsArticle, now = Date.now()): number {
+  const published = Number(article?.publishedAt)
+  if (Number.isFinite(published) && published > 0 && published <= now) return published
+  const fetched = Number(article?.fetchedAt)
+  if (Number.isFinite(fetched) && fetched > 0) return Math.min(fetched, now)
+  return 0
+}
+
 // Prune articles older than retention cutoff (retentionDays)
 async function pruneOldArticles(retentionDays = 3): Promise<void> {
-  const days = Math.max(1, Math.min(30, retentionDays || 3))
-  const cutoff = Date.now() - (days * 24 * 60 * 60 * 1000)
+  const days = clampRetentionDays(retentionDays)
+  const now = Date.now()
+  const cutoff = now - (days * 24 * 60 * 60 * 1000)
 
   // Prune in-memory cache
   for (const [id, article] of inMemoryArticles.entries()) {
-    if (article.publishedAt && article.publishedAt < cutoff) {
+    if (effectiveArticleTimestamp(article, now) < cutoff) {
       inMemoryArticles.delete(id)
     }
   }
@@ -494,7 +513,7 @@ async function pruneOldArticles(retentionDays = 3): Promise<void> {
 
       let removedCount = 0
       for (const a of list) {
-        if (a && a.id && a.publishedAt && a.publishedAt < cutoff) {
+        if (a && a.id && effectiveArticleTimestamp(a, now) < cutoff) {
           await storageBridge.collections.remove('feed_cache', { id: a.id })
           removedCount++
         }
@@ -514,8 +533,9 @@ async function getAllArticles(): Promise<NewsArticle[]> {
   }
   try {
     const profile = await getUserProfile()
-    const retentionDays = profile.retentionDays || 3
-    const cutoff = Date.now() - (retentionDays * 24 * 60 * 60 * 1000)
+    const retentionDays = clampRetentionDays(profile.retentionDays)
+    const now = Date.now()
+    const cutoff = now - (retentionDays * 24 * 60 * 60 * 1000)
 
     const cached: NewsArticle[] = []
     for (let offset = 0; offset < 2000; offset += 500) {
@@ -526,7 +546,7 @@ async function getAllArticles(): Promise<NewsArticle[]> {
       })
       if (!Array.isArray(page) || page.length === 0) break
       for (const a of page) {
-        if (a && a.id && (!a.publishedAt || a.publishedAt >= cutoff)) {
+        if (a && a.id && effectiveArticleTimestamp(a, now) >= cutoff) {
           if (a.image) {
             a.image = upgradeImageUrl(a.image) || a.image
           }
@@ -608,7 +628,7 @@ function applyAffinityDelta(
 // source of truth, with the UI-provided title as fallback.
 function resolveArticleTerms(articleId: string, providedTitle?: any): string[] {
   const cached = articleId ? inMemoryArticles.get(articleId) : undefined
-  const title = String(providedTitle || cached?.title || '')
+  const title = String(cached?.title || providedTitle || '')
   return title ? extractInterestTerms(title) : []
 }
 
@@ -698,6 +718,10 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
       let pageOffset = offset
       let rankedIds: string[] = []
       if (!session) {
+        const isTopicFilter = args?.topic && args.topic !== 'all' && args.topic !== 'paravoce'
+        // The feed mix reorders and applies its own diversity/photo pass, so a
+        // polished ranking would just be recomputed below. Topic-filtered feeds
+        // keep rankAndFilterFeed's polish and are not polished a second time.
         const ranked = rankAndFilterFeed(
           articles,
           profile,
@@ -705,12 +729,11 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
           args?.topic,
           args?.language,
           Boolean(args?.onlyFollowed),
-          feedSeed
+          feedSeed,
+          { applyPolish: !isTopicFilter }
         )
-        const isTopicFilter = args?.topic && args.topic !== 'all' && args.topic !== 'paravoce'
         if (isTopicFilter) {
-          // When filtering by a specific topic (e.g. Games, Politica, Tecnologia), ensure first article has photo
-          rankedIds = ensureFirstOfTopicHasPhoto(ranked).map((a) => a.id)
+          rankedIds = ranked.map((a) => a.id)
         } else {
           // Mix personal / variety / explore so the main feed does not become a bubble
           // and keeps testing subjects the user has not reacted to yet.
@@ -989,15 +1012,28 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
     }
 
     case 'update_profile': {
-      const updates = (args?.updates || args || {}) as Partial<UserProfile>
-      const updatedProfile: UserProfile = {
-        ...profile,
-        ...updates,
-        // A caller saving a form may hold a snapshot older than a source just
-        // added through add_custom_source; merging by id keeps both.
-        customSources: mergeCustomSources(profile.customSources, updates.customSources),
-        version: profile.version
+      const hasUpdatesField =
+        args && typeof args === 'object' && Object.prototype.hasOwnProperty.call(args, 'updates')
+      const rawUpdates = hasUpdatesField ? (args as any).updates : args
+      const validation = sanitizeProfileUpdates(rawUpdates)
+      if (!validation.ok || !validation.updates) {
+        return { ok: false, error: validation.error || 'Atualização de perfil inválida.' }
       }
+      const updates = validation.updates
+      // A caller saving a form may hold a snapshot older than a source just
+      // added through add_custom_source; merging by id keeps both.
+      const mergedCustomSources = Object.prototype.hasOwnProperty.call(updates, 'customSources')
+        ? mergeCustomSources(profile.customSources, updates.customSources)
+        : profile.customSources
+      const updatedProfile = resolveUserProfile(
+        {
+          ...profile,
+          ...updates,
+          customSources: mergedCustomSources,
+          version: profile.version
+        },
+        curatedSources
+      )
       await saveUserProfile(updatedProfile)
       return { ok: true, profile: updatedProfile }
     }
@@ -1104,7 +1140,10 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
     }
 
     case 'prune_cache': {
-      const days = Number(args?.retentionDays) || profile.retentionDays || 3
+      const days =
+        args?.retentionDays !== undefined
+          ? clampRetentionDays(args.retentionDays)
+          : clampRetentionDays(profile.retentionDays)
       await pruneOldArticles(days)
       return { ok: true, retentionDays: days }
     }

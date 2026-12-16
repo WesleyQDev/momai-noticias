@@ -228,4 +228,87 @@ describe('runtime tool handlers', () => {
     const hasPoll = res.items.some((i: any) => i.label === 'PESQUISA')
     expect(hasPoll).toBe(true)
   })
+
+  it('prunes undated and future-dated articles using their fetch time', async () => {
+    const now = Date.now()
+    const oldUndated = { ...article({ id: 'undated-old', publishedAt: 0 }), fetchedAt: now - 10 * 24 * 60 * 60 * 1000 }
+    const freshUndated = { ...article({ id: 'undated-fresh', publishedAt: 0 }), fetchedAt: now - 60 * 60 * 1000 }
+    const futureNoFetch = article({ id: 'future-no-fetch', publishedAt: now + 10 * 24 * 60 * 60 * 1000 })
+    table('feed_cache').set(oldUndated.id, oldUndated)
+    table('feed_cache').set(freshUndated.id, freshUndated)
+    table('feed_cache').set(futureNoFetch.id, futureNoFetch)
+
+    const res = await runtime.executeTool('prune_cache', { retentionDays: 3 })
+    expect(res.ok).toBe(true)
+    expect(table('feed_cache').has('undated-old')).toBe(false)
+    expect(table('feed_cache').has('undated-fresh')).toBe(true)
+    expect(table('feed_cache').has('future-no-fetch')).toBe(false)
+  })
+
+  it('validates update_profile with an allowlist, coercions and safe custom source URLs', async () => {
+    const original = JSON.parse(JSON.stringify(storage.get('news_user_profile')))
+    try {
+      const coerced = await runtime.executeTool('update_profile', {
+        updates: {
+          retentionDays: 999,
+          mutedKeywords: ['  ', ' eleição '],
+          blockedSources: []
+        }
+      })
+      expect(coerced.ok).toBe(true)
+      expect(coerced.profile.retentionDays).toBe(30)
+      expect(coerced.profile.mutedKeywords).toEqual(['eleição'])
+
+      const unknown = await runtime.executeTool('update_profile', { updates: { admin: true } })
+      expect(unknown.ok).toBe(false)
+      const invalidType = await runtime.executeTool('update_profile', {
+        updates: { blockedSources: 'tecnoblog' }
+      })
+      expect(invalidType.ok).toBe(false)
+      const unsafeSource = await runtime.executeTool('update_profile', {
+        updates: {
+          customSources: [
+            {
+              id: 'local',
+              title: 'Local',
+              homepage: 'https://example.com',
+              feed: 'http://127.0.0.1/feed',
+              language: 'pt-BR',
+              topics: ['geral']
+            }
+          ]
+        }
+      })
+      expect(unsafeSource.ok).toBe(false)
+
+      const { profile } = await runtime.executeTool('get_profile')
+      expect(profile.admin).toBeUndefined()
+      expect(profile.blockedSources).toEqual([])
+      expect(profile.customSources.some((s: any) => s.id === 'local')).toBe(false)
+    } finally {
+      storage.set('news_user_profile', original)
+    }
+  })
+
+  it('uses the cached article title instead of a caller-provided title for terms', async () => {
+    const original = JSON.parse(JSON.stringify(storage.get('news_user_profile')))
+    try {
+      table('feed_cache').set('art-1', article())
+      await runtime.executeTool('get_feed', { limit: 1 })
+      const res = await runtime.executeTool('record_interaction', {
+        type: 'save',
+        articleId: 'art-1',
+        sourceId: 'tecnoblog',
+        topics: ['tecnologia'],
+        title: 'Futebol campeonato brasileiro'
+      })
+      expect(res.ok).toBe(true)
+
+      const { profile } = await runtime.executeTool('get_profile')
+      expect(profile.affinityByTerm.futebol ?? 0).toBe(0)
+      expect(profile.affinityByTerm.tecnologia).toBeGreaterThan(0)
+    } finally {
+      storage.set('news_user_profile', original)
+    }
+  })
 })
