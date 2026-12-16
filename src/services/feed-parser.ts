@@ -12,6 +12,9 @@ export function sanitizeUrl(rawUrl: string): string {
     // Article links are opened in the in-app reader and in external windows:
     // anything that is not a web URL (javascript:, data:, file:) is dropped.
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return ''
+    // Never leak embedded credentials through persisted links or hrefs.
+    parsed.username = ''
+    parsed.password = ''
     const trackingParams = [
       'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content',
       'fbclid', 'gclid', 'msclkid', 'mc_cid', 'mc_eid', '_ga', '_gl', 'ref'
@@ -24,7 +27,9 @@ export function sanitizeUrl(rawUrl: string): string {
     if (clean.endsWith('?')) clean = clean.slice(0, -1)
     return clean
   } catch {
-    return rawUrl.trim()
+    // Fail closed: relative, protocol-relative and malformed URLs cannot be
+    // safely opened without a trusted base and are dropped.
+    return ''
   }
 }
 
