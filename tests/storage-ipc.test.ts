@@ -45,4 +45,19 @@ describe('storage IPC bridge', () => {
 
     await expect(bridge.storage.set('k', 1)).rejects.toThrow('quota_exceeded')
   })
+
+  it('does not expose unused storage or collection methods', () => {
+    const bridge = createIpcNewsStorage({
+      send: () => {},
+      onResponse: () => {}
+    }) as any
+
+    expect(bridge.sessionFiles).toBeUndefined()
+    expect(bridge.storage.getMany).toBeUndefined()
+    expect(bridge.storage.migrate).toBeUndefined()
+    expect(bridge.storage.listKeys).toBeUndefined()
+    expect(bridge.collections.insert).toBeUndefined()
+    expect(bridge.collections.search).toBeUndefined()
+    expect(typeof bridge.collections.upsertMany).toBe('function')
+  })
 })

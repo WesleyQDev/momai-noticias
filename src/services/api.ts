@@ -22,13 +22,50 @@ const COALESCED_READ_COMMANDS = new Set([
 
 const inFlightReadCommands = new Map<string, Promise<any>>()
 
-function buildReadKey(toolName: string, args: Record<string, any>): string {
-  const keys = Object.keys(args).sort()
-  const normalized: Record<string, any> = {}
-  for (const k of keys) {
-    if (args[k] !== undefined) normalized[k] = args[k]
+function canonicalStringify(value: unknown, seen = new WeakSet<object>()): string {
+  if (value === null) return 'null'
+  const type = typeof value
+  if (type === 'string' || type === 'number' || type === 'boolean') return JSON.stringify(value)
+  if (type === 'bigint') return JSON.stringify(String(value))
+  if (type === 'undefined' || type === 'function' || type === 'symbol') return 'null'
+  if (value instanceof Date) return JSON.stringify(value.toISOString())
+  if (Array.isArray(value)) {
+    if (seen.has(value)) return '"[Circular]"'
+    seen.add(value)
+    const out = `[${value.map((item) => canonicalStringify(item, seen)).join(',')}]`
+    seen.delete(value)
+    return out
   }
-  return `${toolName}:${JSON.stringify(normalized)}`
+  if (type === 'object') {
+    const object = value as Record<string, unknown>
+    if (seen.has(object)) return '"[Circular]"'
+    seen.add(object)
+    const entries = Object.keys(object)
+      .filter((key) => object[key] !== undefined && typeof object[key] !== 'function' && typeof object[key] !== 'symbol')
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalStringify(object[key], seen)}`)
+    seen.delete(object)
+    return `{${entries.join(',')}}`
+  }
+  return 'null'
+}
+
+function buildReadKey(toolName: string, args: Record<string, any>): string {
+  return `${toolName}:${canonicalStringify(args ?? {})}`
+}
+
+function cloneResult<T>(value: T): T {
+  if (value === null || typeof value !== 'object') return value
+  try {
+    if (typeof structuredClone === 'function') return structuredClone(value)
+  } catch {
+    // Fall through to JSON clone for values structuredClone cannot handle.
+  }
+  try {
+    return JSON.parse(JSON.stringify(value)) as T
+  } catch {
+    return value
+  }
 }
 
 export async function executeCommand<T = any>(toolName: string, args: Record<string, any> = {}, timeoutMs = 25000): Promise<T> {
@@ -36,34 +73,49 @@ export async function executeCommand<T = any>(toolName: string, args: Record<str
   const key = shouldCoalesce ? buildReadKey(toolName, args) : ''
   if (shouldCoalesce) {
     const existing = inFlightReadCommands.get(key)
-    if (existing) return existing as Promise<T>
+    if (existing) return cloneResult(await existing) as T
   }
 
-  const run = (async () => {
+  const request = (async () => {
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort()
+        reject(new Error('Request timed out'))
+      }, timeoutMs)
+    })
+    if (timer && typeof (timer as any).unref === 'function') (timer as any).unref()
     try {
-      const res = await sdk.api.post('/extensions/momai-noticias/command', {
-        toolName,
-        args,
-        timeoutMs
-      })
+      const res = await Promise.race([
+        sdk.api.post(
+          '/extensions/momai-noticias/command',
+          { toolName, args, timeoutMs },
+          { signal: controller.signal }
+        ),
+        timeoutPromise
+      ])
       const data = res?.data !== undefined ? res.data : res
       return data as T
     } catch (err: any) {
-      const serverError = err?.response?.data?.error || err?.response?.data?.message || err?.message || String(err)
+      const serverError = controller.signal.aborted
+        ? 'Request timed out'
+        : err?.response?.data?.error || err?.response?.data?.message || err?.message || String(err)
       console.error(`[momai-noticias:api] Command ${toolName} failed:`, serverError)
       return { ok: false, error: serverError } as T
     } finally {
-      if (shouldCoalesce) {
-        inFlightReadCommands.delete(key)
-      }
+      if (timer) clearTimeout(timer)
     }
   })()
 
   if (shouldCoalesce) {
-    inFlightReadCommands.set(key, run)
+    inFlightReadCommands.set(key, request)
+    void request.then(() => {
+      if (inFlightReadCommands.get(key) === request) inFlightReadCommands.delete(key)
+    })
   }
 
-  return run
+  return cloneResult(await request) as T
 }
 
 export const newsApi = {

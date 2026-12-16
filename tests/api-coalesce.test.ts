@@ -10,7 +10,7 @@ vi.mock('momai:sdk', () => ({
   }
 }))
 
-import { newsApi } from '../src/services/api'
+import { newsApi, executeCommand } from '../src/services/api'
 
 describe('newsApi read command coalescing', () => {
   beforeEach(() => {
@@ -51,6 +51,51 @@ describe('newsApi read command coalescing', () => {
 
     await Promise.all([newsApi.saveArticle('a1'), newsApi.saveArticle('a1')])
     expect(postMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('uses a deep canonical key regardless of nested property order', async () => {
+    let resolveFn!: (value: any) => void
+    postMock.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveFn = resolve
+    }))
+    const p1 = executeCommand('list_sources', { filter: { b: 1, a: { y: 2, x: 1 } } })
+    const p2 = executeCommand('list_sources', { filter: { a: { x: 1, y: 2 }, b: 1 } })
+
+    expect(postMock).toHaveBeenCalledTimes(1)
+    resolveFn({ data: { ok: true, sources: [] } })
+    await Promise.all([p1, p2])
+    expect(postMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns isolated clones to each coalesced caller and passes an abort signal', async () => {
+    let resolveFn!: (value: any) => void
+    postMock.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveFn = resolve
+    }))
+    const p1 = newsApi.listSavedArticles()
+    const p2 = newsApi.listSavedArticles()
+    expect(postMock).toHaveBeenCalledTimes(1)
+    expect(postMock.mock.calls[0][2]).toEqual({ signal: expect.anything() })
+
+    resolveFn({ data: { ok: true, articles: [{ id: 'a1', nested: { value: 1 } }], total: 1 } })
+    const [r1, r2] = await Promise.all([p1, p2]) as any[]
+    expect(r1).toEqual(r2)
+    expect(r1).not.toBe(r2)
+    expect(r1.articles).not.toBe(r2.articles)
+    r1.articles[0].nested.value = 99
+    expect(r2.articles[0].nested.value).toBe(1)
+  })
+
+  it('aborts and resolves with a timeout error when the host request hangs', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    let signal: AbortSignal | undefined
+    postMock.mockImplementationOnce((_url: string, _data: any, config: any) => {
+      signal = config?.signal
+      return new Promise(() => {})
+    })
+    const result = await executeCommand('list_saved_articles', {}, 15)
+    expect(result).toMatchObject({ ok: false, error: 'Request timed out' })
+    expect(signal?.aborted).toBe(true)
   })
 })
 
