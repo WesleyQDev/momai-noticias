@@ -19,10 +19,12 @@
   },
   "devDependencies": {
     "@heroicons/react": "^2.2.0",
+    "@testing-library/react": "^16.3.3",
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "esbuild": "^0.25.0",
+    "jsdom": "^26.1.0",
     "typescript": "^5.8.0",
     "vitest": "2.1.9"
   },
