@@ -16,15 +16,25 @@ import { extractInterestTerms } from './src/services/interest-terms.ts'
 import { classifyTextToTopics } from './src/services/categories.ts'
 import { resolveUserProfile, mergeCustomSources } from './src/services/profile.ts'
 import { isPrivateNetworkUrl } from './src/services/url-safety.ts'
-import { fetchMarketQuotes, extractTickerArticles, buildTickerFeed } from './src/services/market-ticker.ts'
+import { fetchMarketQuotes, fetchMarketQuotesSnapshot, extractTickerArticles, buildTickerFeed } from './src/services/market-ticker.ts'
 import type { NewsArticle, FeedSource, UserProfile, CanonicalTopic, SavedArticle } from './src/services/types.ts'
+
+function logError(message: string, err?: unknown): void {
+  console.error(`[runtime:momai-noticias] ${message}`, err)
+}
+
+function logWarn(message: string): void {
+  console.warn(`[runtime:momai-noticias] ${message}`)
+}
 
 function safeSend(msg: any) {
   try {
     if (typeof process.send === 'function') {
       process.send(msg)
     }
-  } catch {}
+  } catch (err) {
+    logError('Failed to send IPC message:', err)
+  }
 }
 
 // Persistent-worker mode is the only context where this module owns the
@@ -33,12 +43,19 @@ function safeSend(msg: any) {
 // handlers would leak into the host process, so they stay disabled here.
 const IS_PERSISTENT = process.env.MOMAI_PERSISTENT === 'true'
 
+export function handleFatalUncaughtException(error: unknown, exit: (code: number) => never = process.exit): void {
+  logError('Uncaught exception:', error)
+  exit(1)
+}
+
 if (IS_PERSISTENT) {
   process.on('uncaughtException', (err: any) => {
-    console.error('[runtime:momai-noticias] Uncaught exception:', err)
+    // The worker state is unknown after an uncaught exception; exit so the
+    // host supervisor restarts a clean worker instead of serving stale data.
+    handleFatalUncaughtException(err)
   })
   process.on('unhandledRejection', (reason: any) => {
-    console.error('[runtime:momai-noticias] Unhandled rejection:', reason)
+    logError('Unhandled rejection:', reason)
   })
 }
 import { createIpcNewsStorage } from './storage-ipc.ts'
@@ -57,7 +74,57 @@ const storageBridge = createIpcNewsStorage({
 export function handleStorageResponse(msg: any): void {
   try {
     storageResponseListener?.(msg)
-  } catch {}
+  } catch (err) {
+    logError('Failed to route storage response:', err)
+  }
+}
+
+function isWebUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value)
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && !parsed.username && !parsed.password
+  } catch {
+    return false
+  }
+}
+
+export function validateCatalogSources(raw: unknown): { sources: FeedSource[]; rejected: number } {
+  if (!Array.isArray(raw)) return { sources: [], rejected: 1 }
+  const sources: FeedSource[] = []
+  const seenIds = new Set<string>()
+  let rejected = 0
+
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') {
+      rejected += 1
+      continue
+    }
+    const record = entry as Record<string, any>
+    const id = typeof record.id === 'string' ? record.id.trim() : ''
+    const feed = typeof record.feed === 'string' ? record.feed.trim() : ''
+    const language = typeof record.language === 'string' ? record.language.trim() : ''
+    const topics: CanonicalTopic[] = Array.isArray(record.topics)
+      ? record.topics
+        .filter((t: unknown) => typeof t === 'string' && t.trim())
+        .map((t: string) => t.trim() as CanonicalTopic)
+      : []
+    if (!id || !language || topics.length === 0 || !isWebUrl(feed) || seenIds.has(id)) {
+      rejected += 1
+      continue
+    }
+    const title = typeof record.title === 'string' && record.title.trim() ? record.title.trim() : id
+    const homepage = typeof record.homepage === 'string' && isWebUrl(record.homepage.trim())
+      ? record.homepage.trim()
+      : new URL(feed).origin
+    const source: FeedSource = { id, title, homepage, feed, language, topics }
+    if (typeof record.region === 'string' && record.region.trim()) source.region = record.region.trim()
+    if (typeof record.isCustom === 'boolean') source.isCustom = record.isCustom
+    if (typeof record.enabled === 'boolean') source.enabled = record.enabled
+    seenIds.add(id)
+    sources.push(source)
+  }
+
+  return { sources, rejected }
 }
 
 // Load Catalog
@@ -66,28 +133,84 @@ try {
   const currentDir = typeof __dirname !== 'undefined' ? __dirname : process.cwd()
   const catalogPath = resolveCatalogPath(process.argv[3], currentDir, process.cwd())
   if (catalogPath) {
-    curatedSources = JSON.parse(fs.readFileSync(catalogPath, 'utf8'))
+    const parsedCatalog = JSON.parse(fs.readFileSync(catalogPath, 'utf8'))
+    const validation = validateCatalogSources(parsedCatalog)
+    curatedSources = validation.sources
+    if (!Array.isArray(parsedCatalog)) {
+      logError('Catalog must be a JSON array; ignoring catalog.')
+    } else if (validation.rejected > 0) {
+      logWarn(`Catalog: discarded ${validation.rejected} invalid or duplicate entries.`)
+    }
   }
 } catch (e: any) {
-  console.error('[runtime:momai-noticias] Failed to load catalog.json:', e?.message || e)
+  logError('Failed to load catalog.json:', e?.message || e)
 }
 
 // In-Memory Cache
-const inMemoryArticles = new Map<string, NewsArticle>()
-const feedHttpCache = new Map<string, { etag?: string; lastModified?: string; lastFetchedAt: number }>()
-const ogImageCache = new Map<string, string>()
-const embedPolicyCache = new Map<string, { embeddable: boolean; reason?: string }>()
+export const FEED_CACHE_SCHEMA_VERSION = 2
+const MAX_STORED_ARTICLES_READ = 2000
+const PERSIST_CHUNK = 1000
+const IN_MEMORY_ARTICLES_MAX = 5000
+const FEED_HTTP_CACHE_MAX = 500
+const AFFINITY_MAX_ENTRIES = 200
+type StoredArticle = NewsArticle & { fetchedAt?: number; schemaVersion?: number }
+interface FeedHttpCacheEntry {
+  etag?: string
+  lastModified?: string
+  lastFetchedAt: number
+  nextRetryAt?: number
+}
+const inMemoryArticles = new Map<string, StoredArticle>()
+const feedHttpCache = new Map<string, FeedHttpCacheEntry>()
 const OG_IMAGE_CACHE_MAX = 500
+const OG_IMAGE_SUCCESS_TTL_MS = 24 * 60 * 60 * 1000
+const OG_IMAGE_FAILURE_TTL_MS = 10 * 60 * 1000
+const OG_IMAGE_CONCURRENCY = 3
+const OG_FETCH_TIMEOUT_MS = 4000
+type OgImageCacheEntry = { url?: string; expiresAt: number }
+const ogImageCache = new Map<string, OgImageCacheEntry>()
+const ogImageInFlight = new Map<string, Promise<string | undefined>>()
+const ogImageQueue: Array<() => void> = []
+let ogImageActive = 0
+const embedPolicyCache = new Map<string, { embeddable: boolean; reason?: string }>()
 const EMBED_POLICY_CACHE_MAX = 500
 // Scroll sessions for the infinite feed (see src/services/feed-pages.ts).
-const feedPageStore = createFeedPageStore()
+let feedPageStore = createFeedPageStore()
+
+function closeAllFeedPageSessions(): void {
+  feedPageStore = createFeedPageStore()
+}
 
 function setCapped<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: number): void {
-  if (!map.has(key) && map.size >= maxEntries) {
+  if (map.has(key)) map.delete(key)
+  const limit = Math.max(1, maxEntries)
+  while (map.size >= limit) {
     const oldest = map.keys().next().value
-    if (oldest !== undefined) map.delete(oldest)
+    if (oldest === undefined) break
+    map.delete(oldest)
   }
   map.set(key, value)
+}
+
+function getCapped<K, V>(map: Map<K, V>, key: K): V | undefined {
+  const value = map.get(key)
+  if (value === undefined) return undefined
+  map.delete(key)
+  map.set(key, value)
+  return value
+}
+
+function capAffinityMap(
+  map: Record<string, number> | undefined,
+  maxEntries = AFFINITY_MAX_ENTRIES
+): Record<string, number> {
+  if (!map || typeof map !== 'object') return {}
+  const entries = Object.entries(map)
+    .map(([key, value]) => [key, Number(value)] as [string, number])
+    .filter(([key, value]) => key && Number.isFinite(value))
+  if (entries.length <= maxEntries) return Object.fromEntries(entries)
+  entries.sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))
+  return Object.fromEntries(entries.slice(0, maxEntries))
 }
 
 const OG_HTML_LIMIT_BYTES = 128 * 1024
@@ -121,6 +244,38 @@ async function readLimitedText(res: Response, maxBytes: number): Promise<string>
 
 const USER_AGENT = 'MomAI-News-Reader/1.0 (+https://github.com/WesleyQDev/momai)'
 const FETCH_TIMEOUT_MS = 15000
+const FEED_REFRESH_INTERVAL_MS = 15 * 60 * 1000
+const FEED_RATE_LIMIT_RETRY_MS = 15 * 60 * 1000
+const FEED_ERROR_RETRY_MS = 60 * 1000
+
+function finiteTimestamp(value: unknown): number {
+  const n = Number(value)
+  return Number.isFinite(n) && n > 0 ? n : 0
+}
+
+function articleFreshnessTimestamp(article: { publishedAt?: unknown; fetchedAt?: unknown }): number {
+  return finiteTimestamp(article.publishedAt) || finiteTimestamp(article.fetchedAt)
+}
+
+function isArticleExpired(article: { publishedAt?: unknown; fetchedAt?: unknown }, cutoff: number): boolean {
+  const timestamp = articleFreshnessTimestamp(article)
+  return timestamp === 0 || timestamp < cutoff
+}
+
+function migrateStoredArticle(article: StoredArticle): { article: StoredArticle; changed: boolean } {
+  const fetchedAt = finiteTimestamp(article.fetchedAt)
+  const needsFetchedAt = fetchedAt === 0
+  const needsVersion = article.schemaVersion !== FEED_CACHE_SCHEMA_VERSION
+  if (!needsFetchedAt && !needsVersion) return { article, changed: false }
+  return {
+    article: {
+      ...article,
+      fetchedAt: fetchedAt || finiteTimestamp(article.publishedAt) || Date.now(),
+      schemaVersion: FEED_CACHE_SCHEMA_VERSION
+    },
+    changed: true
+  }
+}
 
 // Helper to get or initialize user profile
 async function getUserProfile(): Promise<UserProfile> {
@@ -129,15 +284,21 @@ async function getUserProfile(): Promise<UserProfile> {
     if (profile && typeof profile === 'object') {
       return resolveUserProfile(profile, curatedSources)
     }
-  } catch {}
+  } catch (err) {
+    logError('Failed to read profile; using defaults:', err)
+  }
   return resolveUserProfile(null, curatedSources)
 }
 
 async function saveUserProfile(profile: UserProfile): Promise<void> {
+  profile.affinityBySource = capAffinityMap(profile.affinityBySource)
+  profile.affinityByTopic = capAffinityMap(profile.affinityByTopic)
+  profile.affinityByTerm = capAffinityMap(profile.affinityByTerm)
   try {
     await storageBridge.storage.set('news_user_profile', profile)
   } catch (err) {
-    console.error('[runtime:momai-noticias] Failed to save profile:', err)
+    logError('Failed to save profile:', err)
+    throw err
   }
 }
 
@@ -149,21 +310,32 @@ async function markLastSync(): Promise<void> {
     const current = await getUserProfile()
     current.lastSyncAt = Date.now()
     await saveUserProfile(current)
-  } catch {}
+  } catch (err) {
+    logError('Failed to update lastSyncAt:', err)
+  }
 }
 
 async function getSeenArticleIds(): Promise<Set<string>> {
   try {
     const seen = await storageBridge.storage.get('news_seen_articles')
     if (Array.isArray(seen)) {
-      return new Set(seen)
+      return new Set(seen.slice(-500))
     }
-  } catch {}
+  } catch (err) {
+    logError('Failed to read seen article ids:', err)
+  }
   return new Set()
 }
 
+function shouldFetchSource(feedUrl: string, now: number): boolean {
+  const cached = feedHttpCache.get(feedUrl)
+  if (!cached) return true
+  if (cached.nextRetryAt !== undefined) return now >= cached.nextRetryAt
+  return now - cached.lastFetchedAt > FEED_REFRESH_INTERVAL_MS
+}
+
 // Fetch single feed with timeout, backoff, and caching headers
-async function fetchSingleFeed(source: FeedSource): Promise<NewsArticle[]> {
+async function fetchSingleFeed(source: FeedSource): Promise<StoredArticle[]> {
   try {
     const headers: Record<string, string> = {
       'User-Agent': USER_AGENT,
@@ -186,90 +358,207 @@ async function fetchSingleFeed(source: FeedSource): Promise<NewsArticle[]> {
       if (res.status === 304) {
         // Not modified: keep the validators and refresh the freshness mark so
         // the 15-minute sync filter does not refetch every feed again.
-        const cached = feedHttpCache.get(source.feed)
-        feedHttpCache.set(source.feed, {
-          etag: cached?.etag,
-          lastModified: cached?.lastModified,
+        setCapped(feedHttpCache, source.feed, {
+          etag: cachedHeaders?.etag,
+          lastModified: cachedHeaders?.lastModified,
           lastFetchedAt: Date.now()
-        })
+        }, FEED_HTTP_CACHE_MAX)
         return []
       }
 
       if (!res.ok) {
-        const cached = feedHttpCache.get(source.feed)
+        const now = Date.now()
         const isRateLimited = res.status === 429
-        feedHttpCache.set(source.feed, {
-          etag: cached?.etag,
-          lastModified: cached?.lastModified,
-          // Rate-limited feeds (429) get an extra 15-minute penalty to respect provider quotas
-          lastFetchedAt: Date.now() + (isRateLimited ? 15 * 60 * 1000 : 0)
-        })
+        setCapped(feedHttpCache, source.feed, {
+          etag: cachedHeaders?.etag,
+          lastModified: cachedHeaders?.lastModified,
+          lastFetchedAt: now,
+          nextRetryAt: now + (isRateLimited ? FEED_RATE_LIMIT_RETRY_MS : FEED_ERROR_RETRY_MS)
+        }, FEED_HTTP_CACHE_MAX)
+        if (!isRateLimited) {
+          logWarn(`Feed ${source.id} responded HTTP ${res.status}; retrying later.`)
+        }
         return []
       }
 
       const etag = res.headers.get('etag') || undefined
       const lastModified = res.headers.get('last-modified') || undefined
-      feedHttpCache.set(source.feed, { etag, lastModified, lastFetchedAt: Date.now() })
+      const fetchedAt = Date.now()
+      setCapped(feedHttpCache, source.feed, {
+        etag,
+        lastModified,
+        lastFetchedAt: fetchedAt
+      }, FEED_HTTP_CACHE_MAX)
 
       const contentType = res.headers.get('content-type') || ''
       const arrayBuf = await res.arrayBuffer()
       const xml = decodeFeedBuffer(Buffer.from(arrayBuf), contentType)
       const parsed = parseFeedXml(xml, source)
+      const stamped: StoredArticle[] = parsed.map((article) => ({
+        ...article,
+        fetchedAt,
+        schemaVersion: FEED_CACHE_SCHEMA_VERSION
+      }))
 
       // Store in memory (persistence is batched by performSyncActiveFeeds: one
       // storage transaction per sync instead of one per feed).
-      for (const article of parsed) {
-        inMemoryArticles.set(article.id, article)
+      for (const article of stamped) {
+        setCapped(inMemoryArticles, article.id, article, IN_MEMORY_ARTICLES_MAX)
       }
 
-      return parsed
+      return stamped
     } finally {
       clearTimeout(timer)
     }
-  } catch (_err: any) {
+  } catch (err: any) {
+    logError(`Failed to fetch feed ${source.id} (${source.feed}):`, err?.message || err)
     const cached = feedHttpCache.get(source.feed)
-    feedHttpCache.set(source.feed, {
+    const now = Date.now()
+    setCapped(feedHttpCache, source.feed, {
       etag: cached?.etag,
       lastModified: cached?.lastModified,
-      lastFetchedAt: Date.now()
-    })
+      lastFetchedAt: now,
+      nextRetryAt: now + FEED_ERROR_RETRY_MS
+    }, FEED_HTTP_CACHE_MAX)
     return []
   }
 }
 
-// Lazy OpenGraph image fetcher
-async function fetchOgImage(url: string): Promise<string | undefined> {
-  if (ogImageCache.has(url)) return ogImageCache.get(url)
-  if (isPrivateNetworkUrl(url)) return undefined
+function extractOgImageFromHtml(html: string, pageUrl: string): string | undefined {
+  const ogMatch = html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i) ||
+                  html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i) ||
+                  html.match(/<meta[^>]+name=["']twitter:image["'][^>]+content=["']([^"']+)["']/i)
+  if (!ogMatch || !ogMatch[1]) return undefined
+
+  let rawImg = ogMatch[1].trim()
   try {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 4000)
+    rawImg = new URL(rawImg, pageUrl).toString()
+    const parsed = new URL(rawImg)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined
+  } catch {
+    return undefined
+  }
+  return upgradeImageUrl(rawImg) || rawImg
+}
+
+async function performOgImageFetch(url: string): Promise<string | undefined> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), OG_FETCH_TIMEOUT_MS)
+  try {
     const res = await fetch(url, {
       headers: { 'User-Agent': USER_AGENT },
       signal: controller.signal
     })
-    clearTimeout(timer)
     if (!res.ok) return undefined
     const html = await readLimitedText(res, OG_HTML_LIMIT_BYTES)
-
-    const ogMatch = html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i) ||
-                    html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i) ||
-                    html.match(/<meta[^>]+name=["']twitter:image["'][^>]+content=["']([^"']+)["']/i)
-    if (ogMatch && ogMatch[1]) {
-      let rawImg = ogMatch[1].trim()
-      try {
-        rawImg = new URL(rawImg, url).toString()
-      } catch {}
-      const imgUrl = upgradeImageUrl(rawImg) || rawImg
-      setCapped(ogImageCache, url, imgUrl, OG_IMAGE_CACHE_MAX)
-      return imgUrl
-    }
-  } catch {}
-  return undefined
+    return extractOgImageFromHtml(html, url)
+  } catch {
+    // OG lookup is best-effort and its failures are cached like a missing image.
+    return undefined
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
-// Discover RSS/Atom feed from website URL
-async function discoverFeedUrl(rawSiteUrl: string): Promise<{ ok: boolean; feeds?: { url: string; title?: string }[]; error?: string; errorCode?: string }> {
+// Lazy OpenGraph image fetcher with positive/negative TTL and in-flight dedup
+async function fetchOgImage(url: string): Promise<string | undefined> {
+  if (!url || isPrivateNetworkUrl(url)) return undefined
+  const now = Date.now()
+  const cached = ogImageCache.get(url)
+  if (cached) {
+    if (now < cached.expiresAt) {
+      getCapped(ogImageCache, url)
+      return cached.url
+    }
+    ogImageCache.delete(url)
+  }
+  const existing = ogImageInFlight.get(url)
+  if (existing) return existing
+
+  const task = performOgImageFetch(url)
+    .then((result) => {
+      const ttl = result ? OG_IMAGE_SUCCESS_TTL_MS : OG_IMAGE_FAILURE_TTL_MS
+      setCapped(ogImageCache, url, { url: result, expiresAt: Date.now() + ttl }, OG_IMAGE_CACHE_MAX)
+      return result
+    })
+    .finally(() => {
+      ogImageInFlight.delete(url)
+    })
+  ogImageInFlight.set(url, task)
+  return task
+}
+
+function scheduleOgImageFetch(url: string, onResult: (image: string | undefined) => void): void {
+  const start = () => {
+    ogImageActive += 1
+    fetchOgImage(url)
+      .then(onResult)
+      .catch((err) => logError('OG image lookup failed:', err))
+      .finally(() => {
+        ogImageActive -= 1
+        const next = ogImageQueue.shift()
+        if (next) next()
+      })
+  }
+  if (ogImageActive < OG_IMAGE_CONCURRENCY) start()
+  else ogImageQueue.push(start)
+}
+
+const DISCOVERY_BUDGET_MS = 6000
+const DISCOVERY_PAGE_TIMEOUT_MS = 4000
+const DISCOVERY_PROBE_TIMEOUT_MS = 2000
+const DISCOVERY_PROBE_CONCURRENCY = 3
+const DISCOVERY_HTML_LIMIT_BYTES = 512 * 1024
+
+function discoveryTimeoutError(): { ok: false; errorCode: string; error: string } {
+  return { ok: false, errorCode: 'discovery_timeout', error: 'Tempo esgotado ao procurar o feed.' }
+}
+
+async function probeCommonFeedPaths(origin: string, deadline: number): Promise<string | null> {
+  let nextIndex = 0
+  let found: string | null = null
+  const worker = async () => {
+    while (!found && nextIndex < COMMON_FEED_PATHS.length) {
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) return
+      const commonPath = COMMON_FEED_PATHS[nextIndex++]
+      const testUrl = new URL(commonPath, origin).toString()
+      if (isPrivateNetworkUrl(testUrl)) continue
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), Math.min(DISCOVERY_PROBE_TIMEOUT_MS, remaining))
+      try {
+        const res = await fetch(testUrl, {
+          headers: { 'User-Agent': USER_AGENT },
+          signal: controller.signal
+        })
+        if (res.ok) {
+          const text = await readLimitedText(res, DISCOVERY_HTML_LIMIT_BYTES)
+          if (text.includes('<rss') || text.includes('<feed')) {
+            found = testUrl
+            return
+          }
+        }
+      } catch {
+        // Missing/failed common paths are expected; keep probing within budget.
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+  }
+  const workers = Array.from(
+    { length: Math.min(DISCOVERY_PROBE_CONCURRENCY, COMMON_FEED_PATHS.length) },
+    () => worker()
+  )
+  await Promise.all(workers)
+  return found
+}
+
+// Discover RSS/Atom feed from website URL within a bounded time budget
+async function discoverFeedUrl(
+  rawSiteUrl: string,
+  budgetMs = DISCOVERY_BUDGET_MS
+): Promise<{ ok: boolean; feeds?: { url: string; title?: string }[]; error?: string; errorCode?: string }> {
+  const deadline = Date.now() + Math.max(100, budgetMs)
   try {
     let target = rawSiteUrl.trim()
     if (!target.startsWith('http://') && !target.startsWith('https://')) {
@@ -280,22 +569,32 @@ async function discoverFeedUrl(rawSiteUrl: string): Promise<{ ok: boolean; feeds
     if (isPrivateNetworkUrl(target)) {
       return { ok: false, errorCode: 'private_url', error: 'Endereço de rede privada não permitido.' }
     }
-
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 8000)
-
-    const res = await fetch(target, {
-      headers: { 'User-Agent': USER_AGENT },
-      signal: controller.signal
-    })
-    clearTimeout(timer)
-
-    if (!res.ok) {
-      return { ok: false, errorCode: 'source_http_error', error: `Não foi possível acessar a página (HTTP ${res.status}).` }
+    if (!isWebUrl(target)) {
+      return { ok: false, errorCode: 'invalid_url', error: 'URL inválida.' }
     }
 
-    const contentType = res.headers.get('content-type') || ''
-    const text = await res.text()
+    const pageTimeout = Math.min(DISCOVERY_PAGE_TIMEOUT_MS, deadline - Date.now())
+    if (pageTimeout <= 0) return discoveryTimeoutError()
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), pageTimeout)
+    let text: string
+    let contentType = ''
+    try {
+      const res = await fetch(target, {
+        headers: { 'User-Agent': USER_AGENT },
+        signal: controller.signal
+      })
+      if (!res.ok) {
+        return { ok: false, errorCode: 'source_http_error', error: `Não foi possível acessar a página (HTTP ${res.status}).` }
+      }
+      contentType = res.headers?.get?.('content-type') || ''
+      text = await readLimitedText(res, DISCOVERY_HTML_LIMIT_BYTES)
+    } catch (err) {
+      if (controller.signal.aborted || Date.now() >= deadline) return discoveryTimeoutError()
+      throw err
+    } finally {
+      clearTimeout(timer)
+    }
 
     // If the URL itself is already XML/RSS
     if (contentType.includes('xml') || text.includes('<rss') || text.includes('<feed')) {
@@ -314,32 +613,20 @@ async function discoverFeedUrl(rawSiteUrl: string): Promise<{ ok: boolean; feeds
       }
     }
 
-    // Try common feed paths
+    // Try common feed paths within the remaining budget.
     const urlObj = new URL(target)
-    for (const commonPath of COMMON_FEED_PATHS) {
-      try {
-        const testUrl = new URL(commonPath, urlObj.origin).toString()
-        const testCtrl = new AbortController()
-        const testTimer = setTimeout(() => testCtrl.abort(), 3000)
-        const testRes = await fetch(testUrl, {
-          headers: { 'User-Agent': USER_AGENT },
-          signal: testCtrl.signal
-        })
-        clearTimeout(testTimer)
-        if (testRes.ok) {
-          const testText = await testRes.text()
-          if (testText.includes('<rss') || testText.includes('<feed')) {
-            return {
-              ok: true,
-              feeds: [{ url: testUrl, title: 'Feed RSS' }]
-            }
-          }
-        }
-      } catch {}
+    if (Date.now() >= deadline) return discoveryTimeoutError()
+    const commonUrl = await probeCommonFeedPaths(urlObj.origin, deadline)
+    if (commonUrl) {
+      return {
+        ok: true,
+        feeds: [{ url: commonUrl, title: 'Feed RSS' }]
+      }
     }
 
     return { ok: false, errorCode: 'feed_not_found', error: 'Nenhum feed RSS ou Atom foi encontrado neste endereço.' }
   } catch (err: any) {
+    if (Date.now() >= deadline) return discoveryTimeoutError()
     return { ok: false, errorCode: 'discovery_failed', error: err?.message || 'Falha ao descobrir feed' }
   }
 }
@@ -384,19 +671,17 @@ async function performSyncActiveFeeds(force: boolean): Promise<void> {
 
   // Filter sources relevant to user languages or explicitly followed
   const relevantSources = allSources.filter((s) => {
+    if (s.enabled === false) return false
     const isLangMatch = profile.languages && profile.languages.includes(s.language)
     const isFollowed = profile.followedSources && profile.followedSources.includes(s.id)
     const isBlocked = profile.blockedSources && profile.blockedSources.includes(s.id)
     return !isBlocked && (isLangMatch || isFollowed)
   })
 
+  const now = Date.now()
   const sourcesToFetch = force
     ? relevantSources
-    : relevantSources.filter((s) => {
-        const cached = feedHttpCache.get(s.feed)
-        if (!cached) return true
-        return Date.now() - cached.lastFetchedAt > 15 * 60 * 1000 // 15 mins
-      })
+    : relevantSources.filter((s) => shouldFetchSource(s.feed, now))
 
   // Prioritize primary portals and followed sources first so headline and top feed are ready rapidly
   const sortedSources = [...sourcesToFetch].sort((a, b) => {
@@ -412,7 +697,7 @@ async function performSyncActiveFeeds(force: boolean): Promise<void> {
   // once at the end (chunked) so a 25-feed sync costs one storage transaction
   // instead of 25 synchronous SQLite writes on the host event loop.
   const batchSize = 5
-  const pendingPersistence: NewsArticle[] = []
+  const pendingPersistence: StoredArticle[] = []
   for (let i = 0; i < sortedSources.length; i += batchSize) {
     const batch = sortedSources.slice(i, i + batchSize)
     const results = await Promise.all(batch.map((s) => fetchSingleFeed(s)))
@@ -426,16 +711,20 @@ async function performSyncActiveFeeds(force: boolean): Promise<void> {
     })
   }
 
-  const PERSIST_CHUNK = 1000
+  let failedChunks = 0
   for (let i = 0; i < pendingPersistence.length; i += PERSIST_CHUNK) {
     try {
       await storageBridge.collections.upsertMany(
         'feed_cache',
         pendingPersistence.slice(i, i + PERSIST_CHUNK)
       )
-    } catch {
-      break
+    } catch (err) {
+      failedChunks += 1
+      logError(`Failed to persist feed_cache chunk at offset ${i}:`, err)
     }
+  }
+  if (failedChunks > 0) {
+    logWarn(`feed_cache persistence failed for ${failedChunks} chunk(s) in this sync.`)
   }
 
   emitBreakingAlert(profile, pendingPersistence)
@@ -467,12 +756,12 @@ function syncActiveFeeds(force = false): Promise<void> {
 
 // Prune articles older than retention cutoff (retentionDays)
 async function pruneOldArticles(retentionDays = 3): Promise<void> {
-  const days = Math.max(1, Math.min(30, retentionDays || 3))
+  const days = Math.max(1, Math.min(30, Number(retentionDays) || 3))
   const cutoff = Date.now() - (days * 24 * 60 * 60 * 1000)
 
-  // Prune in-memory cache
-  for (const [id, article] of inMemoryArticles.entries()) {
-    if (article.publishedAt && article.publishedAt < cutoff) {
+  // Prune in-memory cache (including articles without a publication date).
+  for (const [id, article] of Array.from(inMemoryArticles.entries())) {
+    if (isArticleExpired(article, cutoff)) {
       inMemoryArticles.delete(id)
     }
   }
@@ -485,7 +774,7 @@ async function pruneOldArticles(retentionDays = 3): Promise<void> {
   try {
     let offset = 0
     for (let page = 0; page < MAX_PAGES; page++) {
-      const list = await storageBridge.collections.list<NewsArticle>('feed_cache', {
+      const list = await storageBridge.collections.list<StoredArticle>('feed_cache', {
         limit: PAGE_SIZE,
         offset,
         orderBy: 'publishedAt'
@@ -494,7 +783,7 @@ async function pruneOldArticles(retentionDays = 3): Promise<void> {
 
       let removedCount = 0
       for (const a of list) {
-        if (a && a.id && a.publishedAt && a.publishedAt < cutoff) {
+        if (a && a.id && isArticleExpired(a, cutoff)) {
           await storageBridge.collections.remove('feed_cache', { id: a.id })
           removedCount++
         }
@@ -504,42 +793,78 @@ async function pruneOldArticles(retentionDays = 3): Promise<void> {
       // Removed rows shift the next window left; only advance past survivors.
       offset += list.length - removedCount
     }
-  } catch {}
+  } catch (err) {
+    logError('Failed to prune feed_cache:', err)
+    throw err
+  } finally {
+    closeAllFeedPageSessions()
+  }
 }
 
 // Ensure articles are populated from in-memory or collection cache
-async function getAllArticles(): Promise<NewsArticle[]> {
+async function getAllArticles(): Promise<StoredArticle[]> {
   if (inMemoryArticles.size > 0) {
     return Array.from(inMemoryArticles.values())
   }
   try {
     const profile = await getUserProfile()
-    const retentionDays = profile.retentionDays || 3
+    const retentionDays = Math.max(1, Math.min(30, Number(profile.retentionDays) || 3))
     const cutoff = Date.now() - (retentionDays * 24 * 60 * 60 * 1000)
 
-    const cached: NewsArticle[] = []
-    for (let offset = 0; offset < 2000; offset += 500) {
-      const page = await storageBridge.collections.list<NewsArticle>('feed_cache', {
+    const cached: StoredArticle[] = []
+    const migrated: StoredArticle[] = []
+    let truncated = false
+    for (let offset = 0; offset < MAX_STORED_ARTICLES_READ; offset += 500) {
+      const page = await storageBridge.collections.list<StoredArticle>('feed_cache', {
         limit: 500,
         offset,
         orderBy: 'publishedAt'
       })
       if (!Array.isArray(page) || page.length === 0) break
-      for (const a of page) {
-        if (a && a.id && (!a.publishedAt || a.publishedAt >= cutoff)) {
-          if (a.image) {
-            a.image = upgradeImageUrl(a.image) || a.image
-          }
-          inMemoryArticles.set(a.id, a)
-          cached.push(a)
+      for (const raw of page) {
+        if (!raw || !raw.id) continue
+        const result = migrateStoredArticle(raw)
+        const article = result.article
+        if (isArticleExpired(article, cutoff)) continue
+        if (result.changed) migrated.push(article)
+        if (article.image) {
+          article.image = upgradeImageUrl(article.image) || article.image
         }
+        setCapped(inMemoryArticles, article.id, article, IN_MEMORY_ARTICLES_MAX)
+        cached.push(article)
       }
       if (page.length < 500) break
+      if (offset + 500 >= MAX_STORED_ARTICLES_READ) {
+        try {
+          const extra = await storageBridge.collections.list<StoredArticle>('feed_cache', {
+            limit: 1,
+            offset: MAX_STORED_ARTICLES_READ,
+            orderBy: 'publishedAt'
+          })
+          if (Array.isArray(extra) && extra.length > 0) truncated = true
+        } catch (err) {
+          logError('Failed to check feed_cache truncation:', err)
+        }
+      }
+    }
+    if (truncated) {
+      logWarn(`feed_cache read truncated at ${MAX_STORED_ARTICLES_READ} articles.`)
+    }
+    if (migrated.length > 0) {
+      for (let i = 0; i < migrated.length; i += PERSIST_CHUNK) {
+        try {
+          await storageBridge.collections.upsertMany('feed_cache', migrated.slice(i, i + PERSIST_CHUNK))
+        } catch (err) {
+          logError('Failed to persist migrated feed_cache articles:', err)
+        }
+      }
     }
     if (cached.length > 0) {
       return cached
     }
-  } catch {}
+  } catch (err) {
+    logError('Failed to load articles from feed_cache:', err)
+  }
   return []
 }
 
@@ -552,9 +877,13 @@ async function getArticleFeedback(): Promise<Record<string, 'like' | 'dislike'>>
   try {
     const stored = await storageBridge.storage.get(ARTICLE_FEEDBACK_KEY)
     if (stored && typeof stored === 'object' && !Array.isArray(stored)) {
-      return stored as Record<string, 'like' | 'dislike'>
+      const entries = Object.entries(stored as Record<string, 'like' | 'dislike'>)
+        .filter(([, value]) => value === 'like' || value === 'dislike')
+      return Object.fromEntries(entries.slice(-ARTICLE_FEEDBACK_LIMIT)) as Record<string, 'like' | 'dislike'>
     }
-  } catch {}
+  } catch (err) {
+    logError('Failed to read article feedback:', err)
+  }
   return {}
 }
 
@@ -565,7 +894,10 @@ async function saveArticleFeedback(map: Record<string, 'like' | 'dislike'>): Pro
       ? Object.fromEntries(entries.slice(entries.length - ARTICLE_FEEDBACK_LIMIT))
       : map
     await storageBridge.storage.set(ARTICLE_FEEDBACK_KEY, trimmed)
-  } catch {}
+  } catch (err) {
+    logError('Failed to save article feedback:', err)
+    throw err
+  }
 }
 
 function feedbackWeight(type: 'like' | 'dislike' | null): number {
@@ -602,6 +934,20 @@ function applyAffinityDelta(
   for (const term of signal.terms || []) {
     target.affinityByTerm[term] = (target.affinityByTerm[term] || 0) + delta
   }
+  target.affinityBySource = capAffinityMap(target.affinityBySource)
+  target.affinityByTopic = capAffinityMap(target.affinityByTopic)
+  target.affinityByTerm = capAffinityMap(target.affinityByTerm)
+}
+
+// Escapes untrusted feed/profile text before interpolating it into the
+// assistant-facing markdown summary. Structured fields keep the raw values.
+export function escapeMarkdownText(value: unknown, maxLength = 200): string {
+  const clean = String(value ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  const truncated = clean.length > maxLength ? `${clean.slice(0, Math.max(1, maxLength - 1)).trimEnd()}…` : clean
+  return truncated.replace(/[\\`*_{}\[\]()#+!|~<>]/g, '\\$&')
 }
 
 // Title terms are what the user actually reacted to; the cached article is the
@@ -623,12 +969,14 @@ if (IS_PERSISTENT) {
       const cached = await getAllArticles()
       await pruneOldArticles(profile.retentionDays || 3)
       const lastSync = profile.lastSyncAt || 0
-      const isStale = Date.now() - lastSync > 15 * 60 * 1000
+      const isStale = Date.now() - lastSync > FEED_REFRESH_INTERVAL_MS
       if (cached.length === 0 || isStale) {
         await syncActiveFeeds(cached.length === 0)
         await markLastSync()
       }
-    } catch {}
+    } catch (err) {
+      logError('Startup preload failed:', err)
+    }
   }, 10000)
 
   // Periodic background auto-sync & prune (every 15 minutes)
@@ -638,12 +986,76 @@ if (IS_PERSISTENT) {
       await syncActiveFeeds(false)
       await pruneOldArticles(profile.retentionDays || 3)
       await markLastSync()
-    } catch {}
+    } catch (err) {
+      logError('Periodic sync failed:', err)
+    }
   }, 15 * 60 * 1000)
 }
 
+async function reloadArticleFromStorage(id: string): Promise<StoredArticle | undefined> {
+  if (!id) return undefined
+  const cached = await storageBridge.collections.list<StoredArticle>('feed_cache', {
+    where: { id },
+    limit: 1
+  })
+  const raw = Array.isArray(cached) ? cached[0] : undefined
+  if (!raw || !raw.id) return undefined
+  const article = migrateStoredArticle(raw).article
+  if (article.image) {
+    article.image = upgradeImageUrl(article.image) || article.image
+  }
+  setCapped(inMemoryArticles, article.id, article, IN_MEMORY_ARTICLES_MAX)
+  return article
+}
+
+async function resolvePageArticles(ids: string[]): Promise<{ articles: StoredArticle[]; missing: number }> {
+  const resolved = await Promise.all(ids.map(async (id) => {
+    const inMemory = getCapped(inMemoryArticles, id)
+    if (inMemory) return inMemory
+    try {
+      return await reloadArticleFromStorage(id)
+    } catch (err) {
+      logError(`Failed to reload article ${id} from feed_cache:`, err)
+      return undefined
+    }
+  }))
+  const articles = resolved.filter((article): article is StoredArticle => Boolean(article))
+  return { articles, missing: ids.length - articles.length }
+}
+
+function formatMarkdownArticleLine(article: NewsArticle, index: number): string {
+  return `${index + 1}. **${escapeMarkdownText(article.title)}** (${escapeMarkdownText(article.sourceName, 80)})`
+}
+
+const MUTATING_TOOLS = new Set([
+  'add_custom_source',
+  'save_article',
+  'remove_saved_article',
+  'update_profile',
+  'set_article_feedback',
+  'record_interaction',
+  'clear_cache',
+  'prune_cache',
+  'refresh_feeds'
+])
+
+let writeQueue: Promise<void> = Promise.resolve()
+
+function withWriteLock<T>(task: () => Promise<T>): Promise<T> {
+  const run = writeQueue.then(() => task())
+  writeQueue = run.then(() => undefined, () => undefined)
+  return run
+}
+
+export async function executeTool(toolName: string, args: Record<string, any> = {}): Promise<any> {
+  if (MUTATING_TOOLS.has(toolName)) {
+    return withWriteLock(() => executeToolInternal(toolName, args))
+  }
+  return executeToolInternal(toolName, args)
+}
+
 // Execute Tool Handler
-async function executeTool(toolName: string, args: Record<string, any> = {}): Promise<any> {
+async function executeToolInternal(toolName: string, args: Record<string, any> = {}): Promise<any> {
   const profile = await getUserProfile()
   const seenIds = await getSeenArticleIds()
 
@@ -663,7 +1075,7 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
         // so the headline and first elements load as fast as possible without
         // waiting for every single remote feed to finish.
         syncing = true
-        void syncActiveFeeds(true)
+        void syncActiveFeeds(true).catch((err) => logError('Background feed sync failed:', err))
         const start = Date.now()
         while (inMemoryArticles.size === 0 && Date.now() - start < 1200 && syncInFlight) {
           await new Promise((r) => setTimeout(r, 60))
@@ -678,14 +1090,14 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
           syncing = true
           syncActiveFeeds(true)
             .then(() => markLastSync())
-            .catch(() => {})
+            .catch((err) => logError('Refresh feed sync failed:', err))
         } else if (isSyncRunning) {
           syncing = true
         } else if (isStaleFeed) {
           syncing = true
           syncActiveFeeds(false)
             .then(() => markLastSync())
-            .catch(() => {})
+            .catch((err) => logError('Background feed sync failed:', err))
         }
       }
 
@@ -714,7 +1126,7 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
         } else {
           // Mix personal / variety / explore so the main feed does not become a bubble
           // and keeps testing subjects the user has not reacted to yet.
-          const mixed = buildFeedMix(ranked, profile, seenIds, { pageSize: ranked.length, seed: feedSeed })
+          const mixed = buildFeedMix(ranked, profile, undefined, { pageSize: ranked.length, seed: feedSeed })
           rankedIds = ensureFirstOfTopicHasPhoto(spreadSameCategory(mixed.articles)).map((a) => a.id)
         }
         if (args?.session === true) {
@@ -726,20 +1138,22 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
 
       const sourceIds = session ? session.ids : rankedIds
       const page = readFeedPage(sourceIds, pageOffset, limit)
-      const sliced: NewsArticle[] = []
-      for (const id of page.ids) {
-        const article = inMemoryArticles.get(id)
-        if (article) sliced.push(article)
+      const { articles: sliced, missing } = await resolvePageArticles(page.ids)
+      if (session && missing > 0) {
+        // Pruned/cleared snapshot entries are unrecoverable; drop the session
+        // instead of serving silent gaps with a stale hasMore flag.
+        feedPageStore.close(session.cursor)
+        session = null
       }
 
-      // Background lazy og:image check for top items
+      // Background lazy og:image check for top items (deduped and bounded).
       sliced.forEach((a) => {
         if (!a.image && a.url) {
-          fetchOgImage(a.url).then((img) => {
-            if (img) {
-              a.image = img
-              inMemoryArticles.set(a.id, a)
-            }
+          scheduleOgImageFetch(a.url, (img) => {
+            if (!img) return
+            const current = inMemoryArticles.get(a.id) || a
+            a.image = img
+            setCapped(inMemoryArticles, a.id, { ...current, image: img }, IN_MEMORY_ARTICLES_MAX)
           })
         }
       })
@@ -754,7 +1168,7 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
         directResponse: sliced.length === 0
           ? 'Nenhuma notícia encontrada no momento.'
           : `Aqui estão as principais notícias (${sliced.length}):\n` +
-            sliced.slice(0, 5).map((a, i) => `${i + 1}. **${a.title}** (${a.sourceName})`).join('\n')
+            sliced.slice(0, 5).map((a, i) => formatMarkdownArticleLine(a, i)).join('\n')
       }
     }
 
@@ -764,7 +1178,7 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
 
       // Search serves the cache immediately; the background refresh must not
       // block the answer because a full sync can outlive the caller timeout.
-      void syncActiveFeeds(false)
+      void syncActiveFeeds(false).catch((err) => logError('Background feed sync failed:', err))
       const articles = await getAllArticles()
 
       const normQuery = query.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
@@ -776,6 +1190,7 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
       const limit = Math.min(Math.max(Number(args?.limit) || 10, 1), 30)
       const ranked = rankAndFilterFeed(matched, profile, seenIds, args?.topic)
       const sliced = ranked.slice(0, limit)
+      const escapedQuery = escapeMarkdownText(query)
 
       return {
         ok: true,
@@ -783,9 +1198,9 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
         articles: sliced,
         total: matched.length,
         directResponse: sliced.length === 0
-          ? `Nenhuma notícia encontrada para "${query}".`
-          : `Encontrei ${matched.length} notícia(s) sobre "${query}":\n` +
-            sliced.slice(0, 5).map((a, i) => `${i + 1}. **${a.title}** (${a.sourceName})`).join('\n')
+          ? `Nenhuma notícia encontrada para "${escapedQuery}".`
+          : `Encontrei ${matched.length} notícia(s) sobre "${escapedQuery}":\n` +
+            sliced.slice(0, 5).map((a, i) => formatMarkdownArticleLine(a, i)).join('\n')
       }
     }
 
@@ -796,7 +1211,7 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
         articles = await getAllArticles()
       } else {
         // Same as search: refresh in the background, answer from cache now.
-        void syncActiveFeeds(false)
+        void syncActiveFeeds(false).catch((err) => logError('Background feed sync failed:', err))
       }
 
       const limitPerTopic = Math.min(Math.max(Number(args?.limitPerTopic) || 3, 1), 6)
@@ -838,9 +1253,9 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
 
       let summaryText = '📰 **Briefing Diário de Notícias**\n\n'
       for (const section of briefing) {
-        summaryText += `### ${section.topicLabel}\n`
+        summaryText += `### ${escapeMarkdownText(section.topicLabel, 80)}\n`
         for (const art of section.articles) {
-          summaryText += `• **${art.title}** — _${art.sourceName}_\n`
+          summaryText += `• **${escapeMarkdownText(art.title)}** — _${escapeMarkdownText(art.sourceName, 80)}_\n`
         }
         summaryText += '\n'
       }
@@ -897,7 +1312,7 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
         return {
           ok: true,
           source: existing,
-          directResponse: `Fonte "${existing.title}" já está cadastrada!`
+          directResponse: `Fonte "${escapeMarkdownText(existing.title)}" já está cadastrada!`
         }
       }
 
@@ -925,7 +1340,7 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
         ok: true,
         source: newSource,
         fetchedCount: initialFetch.length,
-        directResponse: `Fonte "${title}" adicionada com sucesso!`
+        directResponse: `Fonte "${escapeMarkdownText(title)}" adicionada com sucesso!`
       }
     }
 
@@ -962,7 +1377,7 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
       return {
         ok: true,
         saved: true,
-        directResponse: `Artigo "${article.title}" salvo com sucesso.`
+        directResponse: `Artigo "${escapeMarkdownText(article.title)}" salvo com sucesso.`
       }
     }
 
@@ -1061,11 +1476,15 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
       inMemoryArticles.clear()
       feedHttpCache.clear()
       ogImageCache.clear()
+      ogImageInFlight.clear()
+      ogImageQueue.length = 0
       embedPolicyCache.clear()
+      closeAllFeedPageSessions()
       try {
         // Bulk clear when the host supports it; fall back to one remove per item.
         await storageBridge.collections.clear('feed_cache')
-      } catch {
+      } catch (clearErr) {
+        logError('Bulk clear of feed_cache failed; falling back to per-item removal:', clearErr)
         try {
           const list = await storageBridge.collections.list<NewsArticle>('feed_cache')
           for (const a of Array.isArray(list) ? list : []) {
@@ -1073,7 +1492,10 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
               await storageBridge.collections.remove('feed_cache', { id: a.id })
             }
           }
-        } catch {}
+        } catch (fallbackErr) {
+          logError('Failed to clear feed_cache:', fallbackErr)
+          throw fallbackErr
+        }
       }
       return { ok: true, clearedCount, directResponse: 'Cache de notícias limpo com sucesso.' }
     }
@@ -1085,13 +1507,17 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
         if (Array.isArray(cached) && cached.length > cachedCount) {
           cachedCount = cached.length
         }
-      } catch {}
+      } catch (err) {
+        logError('Failed to read feed_cache stats:', err)
+      }
 
       let savedCount = 0
       try {
         const saved = await storageBridge.collections.list('saved_articles')
         if (Array.isArray(saved)) savedCount = saved.length
-      } catch {}
+      } catch (err) {
+        logError('Failed to read saved_articles stats:', err)
+      }
 
       return {
         ok: true,
@@ -1146,9 +1572,14 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
     case 'get_ticker_data': {
       const profile = await getUserProfile()
       const allowedTypes = profile.tickerTypes || ['quotes', 'polls', 'urgent', 'headlines']
+      const emptySnapshot: Awaited<ReturnType<typeof fetchMarketQuotesSnapshot>> = {
+        quotes: [],
+        updatedAt: Date.now(),
+        stale: false
+      }
 
-      const [quotes, articles] = await Promise.all([
-        allowedTypes.includes('quotes') ? fetchMarketQuotes() : Promise.resolve([]),
+      const [quoteSnapshot, articles] = await Promise.all([
+        allowedTypes.includes('quotes') ? fetchMarketQuotesSnapshot(4000) : Promise.resolve(emptySnapshot),
         getAllArticles()
       ])
       let all = articles
@@ -1163,11 +1594,18 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
           for (const a of recentCache) if (a?.id) map.set(a.id, a)
           all = Array.from(map.values())
         }
-      } catch {}
+      } catch (err) {
+        logError('Failed to read recent feed_cache articles for ticker:', err)
+      }
 
       const newsItems = extractTickerArticles(all, allowedTypes)
-      const items = buildTickerFeed(quotes, newsItems)
-      return { ok: true, items, updatedAt: Date.now() }
+      const items = buildTickerFeed(quoteSnapshot.quotes, newsItems)
+      return {
+        ok: true,
+        items,
+        updatedAt: quoteSnapshot.updatedAt,
+        stale: quoteSnapshot.stale
+      }
     }
 
     default:
@@ -1180,8 +1618,6 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
 // 'ready' signal the host waits 45s and then restarts the worker mid-sync.
 // Everything below owns only the forked worker process; an in-process runtime
 // must not touch the host process globals or IPC channel.
-let executeQueue: Promise<void> = Promise.resolve()
-
 if (IS_PERSISTENT) {
   safeSend({ type: 'ready' })
   setInterval(() => safeSend({ type: 'heartbeat', timestamp: Date.now() }), 30000)
@@ -1196,20 +1632,15 @@ if (IS_PERSISTENT) {
     if (msg.type === 'execute') {
       const { requestId, payload } = msg
       const { toolName, args } = payload || {}
-      // Tool calls run one at a time: overlapping calls would each save a full
-      // profile snapshot and the last write would drop the first one.
-      executeQueue = executeQueue.then(async () => {
-        try {
-          const result = await executeTool(toolName, args)
-          safeSend({ type: 'response', requestId, result })
-        } catch (err: any) {
-          safeSend({
-            type: 'response',
-            requestId,
-            result: { ok: false, error: err?.message || String(err) }
-          })
-        }
-      })
+      // Writes are serialized inside executeTool; reads run concurrently so a
+      // slow network command cannot block every other tool call.
+      void executeTool(toolName, args)
+        .then((result) => safeSend({ type: 'response', requestId, result }))
+        .catch((err: any) => safeSend({
+          type: 'response',
+          requestId,
+          result: { ok: false, error: err?.message || String(err) }
+        }))
     } else if (msg.type === 'shutdown') {
       process.exit(0)
     }
@@ -1220,9 +1651,41 @@ if (IS_PERSISTENT) {
   })
 }
 
+export const __testing = {
+  resetState(): void {
+    inMemoryArticles.clear()
+    feedHttpCache.clear()
+    ogImageCache.clear()
+    ogImageInFlight.clear()
+    ogImageQueue.length = 0
+    ogImageActive = 0
+    embedPolicyCache.clear()
+    feedPageStore = createFeedPageStore()
+    emittedBreakingIds.clear()
+    syncInFlight = null
+    syncForcePending = false
+    writeQueue = Promise.resolve()
+  },
+  discoverFeedUrl,
+  fetchOgImage,
+  shouldFetchSource,
+  getFeedCacheEntry: (url: string) => feedHttpCache.get(url),
+  deleteInMemoryArticle: (id: string) => inMemoryArticles.delete(id),
+  getInMemoryArticle: (id: string) => inMemoryArticles.get(id),
+  inMemorySize: () => inMemoryArticles.size,
+  setCapped,
+  capAffinityMap,
+  cacheLimits: {
+    IN_MEMORY_ARTICLES_MAX,
+    FEED_HTTP_CACHE_MAX,
+    OG_IMAGE_CACHE_MAX,
+    AFFINITY_MAX_ENTRIES
+  }
+}
+
 export default {
   execute: executeTool,
   executeTool
 }
 
-export { executeTool, executeTool as execute }
+export { executeTool as execute }
