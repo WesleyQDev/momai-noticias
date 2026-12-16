@@ -12,7 +12,8 @@
     "watch": "node build.mjs --watch",
     "package": "node ../package-extension.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "diagnose": "node scripts/diagnose-feed.mjs"
   },
   "dependencies": {
     "fast-xml-parser": "^4.5.3"
