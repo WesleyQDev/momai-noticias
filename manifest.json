@@ -4,13 +4,14 @@
   "version": "1.4.2",
   "category": "news",
   "tags": [
+    "notícias",
     "noticias",
-    "news",
     "rss",
     "feed",
     "discover",
     "artigos",
-    "jornais"
+    "jornais",
+    "informação"
   ],
   "author": "WesleyQDev",
   "is_official": true,
@@ -50,7 +51,30 @@
         "artigos",
         "jornais",
         "informação"
-      ]
+      ],
+      "widgets": {
+        "headlines": {
+          "name": "Notícias — Recomendadas",
+          "description": "Notícia recomendada com foto, renovada a cada exibição",
+          "galleryPreview": [
+            {
+              "type": "image",
+              "src": "assets/widget-gallery/news-story.svg",
+              "alt": "Imagem ilustrativa de uma notícia"
+            },
+            {
+              "type": "text",
+              "text": "Cidade inaugura novo corredor de mobilidade",
+              "variant": "title"
+            },
+            {
+              "type": "text",
+              "text": "Jornal MomAI · há 12 min",
+              "variant": "caption"
+            }
+          ]
+        }
+      }
     },
     "en-US": {
       "name": "MomAI News",
@@ -64,7 +88,30 @@
         "articles",
         "journalism",
         "headlines"
-      ]
+      ],
+      "widgets": {
+        "headlines": {
+          "name": "News — Recommended",
+          "description": "Recommended story with photo, refreshed on each display",
+          "galleryPreview": [
+            {
+              "type": "image",
+              "src": "assets/widget-gallery/news-story.svg",
+              "alt": "Illustrative image of a news story"
+            },
+            {
+              "type": "text",
+              "text": "City opens new mobility corridor",
+              "variant": "title"
+            },
+            {
+              "type": "text",
+              "text": "MomAI Journal · 12 min ago",
+              "variant": "caption"
+            }
+          ]
+        }
+      }
     },
     "es": {
       "name": "MomAI Noticias",
@@ -78,7 +125,30 @@
         "artículos",
         "periódicos",
         "titulares"
-      ]
+      ],
+      "widgets": {
+        "headlines": {
+          "name": "Noticias — Recomendadas",
+          "description": "Noticia recomendada con foto, renovada en cada visualización",
+          "galleryPreview": [
+            {
+              "type": "image",
+              "src": "assets/widget-gallery/news-story.svg",
+              "alt": "Imagen ilustrativa de una noticia"
+            },
+            {
+              "type": "text",
+              "text": "La ciudad inaugura un nuevo corredor de movilidad",
+              "variant": "title"
+            },
+            {
+              "type": "text",
+              "text": "Diario MomAI · hace 12 min",
+              "variant": "caption"
+            }
+          ]
+        }
+      }
     },
     "fr": {
       "name": "MomAI Actualités",
@@ -92,7 +162,30 @@
         "discover",
         "articles",
         "journaux"
-      ]
+      ],
+      "widgets": {
+        "headlines": {
+          "name": "Actualités — Recommandées",
+          "description": "Article recommandé avec photo, renouvelé à chaque affichage",
+          "galleryPreview": [
+            {
+              "type": "image",
+              "src": "assets/widget-gallery/news-story.svg",
+              "alt": "Image illustrative d'un article d'actualité"
+            },
+            {
+              "type": "text",
+              "text": "La ville inaugure un nouveau couloir de mobilité",
+              "variant": "title"
+            },
+            {
+              "type": "text",
+              "text": "Journal MomAI · il y a 12 min",
+              "variant": "caption"
+            }
+          ]
+        }
+      }
     },
     "de": {
       "name": "MomAI Nachrichten",
@@ -106,7 +199,30 @@
         "discover",
         "artikel",
         "zeitungen"
-      ]
+      ],
+      "widgets": {
+        "headlines": {
+          "name": "Nachrichten — Empfohlen",
+          "description": "Empfohlene Nachricht mit Foto, bei jeder Anzeige erneuert",
+          "galleryPreview": [
+            {
+              "type": "image",
+              "src": "assets/widget-gallery/news-story.svg",
+              "alt": "Illustratives Bild einer Nachricht"
+            },
+            {
+              "type": "text",
+              "text": "Stadt eröffnet neuen Mobilitätskorridor",
+              "variant": "title"
+            },
+            {
+              "type": "text",
+              "text": "MomAI Zeitung · vor 12 Min.",
+              "variant": "caption"
+            }
+          ]
+        }
+      }
     },
     "it": {
       "name": "MomAI Notizie",
@@ -120,7 +236,30 @@
         "discover",
         "articoli",
         "giornali"
-      ]
+      ],
+      "widgets": {
+        "headlines": {
+          "name": "Notizie — Consigliate",
+          "description": "Notizia consigliata con foto, rinnovata a ogni visualizzazione",
+          "galleryPreview": [
+            {
+              "type": "image",
+              "src": "assets/widget-gallery/news-story.svg",
+              "alt": "Immagine illustrativa di una notizia"
+            },
+            {
+              "type": "text",
+              "text": "La città inaugura un nuovo corridoio di mobilità",
+              "variant": "title"
+            },
+            {
+              "type": "text",
+              "text": "Giornale MomAI · 12 min fa",
+              "variant": "caption"
+            }
+          ]
+        }
+      }
     }
   },
   "ui": {
@@ -216,7 +355,7 @@
         "properties": {
           "topic": {
             "type": "string",
-            "description": "Tópico específico (ex: 'tecnologia', 'economia', 'ciencia', 'politica', 'esportes', 'games', 'cultura', 'mundo')"
+            "description": "Tópico específico (ex: 'tecnologia', 'economia', 'politica', 'ciencia', 'esportes', 'cultura', 'games', 'saude', 'mundo', 'geral')"
           },
           "language": {
             "type": "string",
@@ -519,6 +658,7 @@
     "locations": [
       "momai.storage: news_user_profile (idiomas, interesses, fontes seguidas e bloqueadas, termos silenciados, afinidade)",
       "momai.storage: news_seen_articles (conjunto de artigos visualizados recentemente)",
+      "momai.storage: news_article_feedback (reações curtir/não curtir por artigo)",
       "momai.collections: saved_articles (artigos marcados para ler depois)",
       "momai.collections: feed_cache (cache persistente de artigos dos feeds)"
     ],
@@ -548,6 +688,6 @@
   },
   "theme": {
     "gradient": "from-sky-600 to-cyan-500",
-    "accent": "cyan"
+    "accent": "blue"
   }
 }
