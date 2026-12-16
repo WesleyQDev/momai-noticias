@@ -1,7 +1,7 @@
 // src/components/NewsListItem.tsx
 // Linha de matéria no estilo editorial: miniatura à direita, texto com respiro
 // e ações discretas que aparecem ao passar o mouse.
-import React, { useState, useEffect } from 'react'
+import React, { memo, useCallback, useState, useEffect } from 'react'
 import type { ArticleFeedback, NewsArticle } from '../services/types'
 import { useExtensionLocale, formatRelativeTime } from '../services/i18n'
 import sdk from 'momai:sdk'
@@ -18,7 +18,9 @@ interface NewsListItemProps {
   priority?: boolean
 }
 
-export const NewsListItem: React.FC<NewsListItemProps> = ({
+// UI-18: memoized so feed re-renders that do not change this item's props
+// (e.g. each search keystroke in NewsFeed) skip reconciling the whole row.
+export const NewsListItem = memo(function NewsListItem({
   article,
   isSaved,
   feedback = null,
@@ -26,7 +28,7 @@ export const NewsListItem: React.FC<NewsListItemProps> = ({
   onToggleSave,
   onArticleClick,
   priority = false
-}) => {
+}: NewsListItemProps) {
   const { t, locale } = useExtensionLocale()
   const [copied, setCopied] = useState(false)
   const [imageError, setImageError] = useState(false)
@@ -42,38 +44,59 @@ export const NewsListItem: React.FC<NewsListItemProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [article.id, article.image])
 
-  const handleCopy = (event: React.MouseEvent) => {
-    event.stopPropagation()
-    if (!article.url) return
-    navigator.clipboard.writeText(article.url)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
-  }
+  const handleCopy = useCallback(
+    (event: React.MouseEvent) => {
+      event.stopPropagation()
+      if (!article.url) return
+      navigator.clipboard.writeText(article.url)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    },
+    [article.url]
+  )
 
-  const handleSave = (event: React.MouseEvent) => {
-    event.stopPropagation()
-    onToggleSave(article)
-  }
+  const handleSave = useCallback(
+    (event: React.MouseEvent) => {
+      event.stopPropagation()
+      onToggleSave(article)
+    },
+    [article, onToggleSave]
+  )
 
-  const handleShare = (event: React.MouseEvent) => {
-    event.stopPropagation()
-    sdk.share?.open({
-      title: article.title,
-      text: article.summary || article.title,
-      url: article.url
-    })
-  }
+  const handleShare = useCallback(
+    (event: React.MouseEvent) => {
+      event.stopPropagation()
+      sdk.share?.open({
+        title: article.title,
+        text: article.summary || article.title,
+        url: article.url
+      })
+    },
+    [article]
+  )
 
-  const handleFeedback = (event: React.MouseEvent, type: ArticleFeedback) => {
-    event.stopPropagation()
-    onFeedback?.(article, type)
-  }
+  const handleFeedback = useCallback(
+    (event: React.MouseEvent, type: ArticleFeedback) => {
+      event.stopPropagation()
+      onFeedback?.(article, type)
+    },
+    [article, onFeedback]
+  )
+
+  const handleClick = useCallback(() => onArticleClick(article), [article, onArticleClick])
+
+  const handleImageLoad = useCallback(() => {
+    markImageCached(displayImageUrl)
+    setImageLoaded(true)
+  }, [displayImageUrl])
+
+  const handleImageError = useCallback(() => setImageError(true), [])
 
   const isDifferentLanguage = article.language && !article.language.startsWith(locale.split('-')[0])
 
   return (
     <article
-      onClick={() => onArticleClick(article)}
+      onClick={handleClick}
       className="group cursor-pointer flex items-start gap-5 py-5 px-3.5 -mx-3.5 rounded-xl border-b border-border/60 transition-all duration-300 ease-out hover:bg-sidebar/40 hover:shadow-xs"
     >
       <div className="min-w-0 flex-1">
@@ -155,11 +178,8 @@ export const NewsListItem: React.FC<NewsListItemProps> = ({
           <img
             src={displayImageUrl}
             alt={article.title}
-            onError={() => setImageError(true)}
-            onLoad={() => {
-              markImageCached(displayImageUrl)
-              setImageLoaded(true)
-            }}
+            onError={handleImageError}
+            onLoad={handleImageLoad}
             className={`w-full h-full object-cover transition-all duration-500 ease-out group-hover:scale-105 group-hover:brightness-[1.02] ${
               imageLoaded ? 'opacity-100' : 'opacity-0'
             }`}
@@ -171,4 +191,4 @@ export const NewsListItem: React.FC<NewsListItemProps> = ({
       )}
     </article>
   )
-}
+})

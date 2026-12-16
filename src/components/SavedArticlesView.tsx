@@ -1,8 +1,14 @@
 // src/components/SavedArticlesView.tsx
-import React from 'react'
+import React, { memo, useState } from 'react'
 import type { SavedArticle, NewsArticle } from '../services/types'
 import { NewsListItem } from './NewsListItem'
 import { useExtensionLocale } from '../services/i18n'
+import { THEME_CLASSES } from '../services/theme'
+
+// UI-18: incremental rendering. The full saved list stays in state, but only
+// the visible window is mounted; "view more" grows it one page at a time so
+// DOM/image work stays proportional to what the user actually scrolled to.
+export const SAVED_ARTICLES_PAGE_SIZE = 20
 
 interface SavedArticlesViewProps {
   articles: SavedArticle[]
@@ -10,12 +16,15 @@ interface SavedArticlesViewProps {
   onArticleClick: (article: NewsArticle) => void
 }
 
-export const SavedArticlesView: React.FC<SavedArticlesViewProps> = ({
+// UI-18: memoized so unrelated page re-renders (e.g. search typing while on
+// the saved tab) do not reconcile the whole saved list.
+export const SavedArticlesView = memo(function SavedArticlesView({
   articles,
   onRemoveSaved,
   onArticleClick
-}) => {
+}: SavedArticlesViewProps) {
   const { t } = useExtensionLocale()
+  const [visibleCount, setVisibleCount] = useState(SAVED_ARTICLES_PAGE_SIZE)
 
   if (articles.length === 0) {
     return (
@@ -25,6 +34,9 @@ export const SavedArticlesView: React.FC<SavedArticlesViewProps> = ({
       </div>
     )
   }
+
+  const visibleArticles = articles.slice(0, visibleCount)
+  const hasMore = visibleCount < articles.length
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 pb-8">
@@ -38,7 +50,7 @@ export const SavedArticlesView: React.FC<SavedArticlesViewProps> = ({
       </div>
 
       <div>
-        {articles.map((article) => (
+        {visibleArticles.map((article) => (
           <NewsListItem
             key={article.id || article.url}
             article={article}
@@ -48,6 +60,17 @@ export const SavedArticlesView: React.FC<SavedArticlesViewProps> = ({
           />
         ))}
       </div>
+
+      {hasMore && (
+        <div className="flex justify-center pt-6">
+          <button
+            onClick={() => setVisibleCount((count) => count + SAVED_ARTICLES_PAGE_SIZE)}
+            className={THEME_CLASSES.buttonGhost}
+          >
+            {t('chat.viewMore')}
+          </button>
+        </div>
+      )}
     </div>
   )
-}
+})
