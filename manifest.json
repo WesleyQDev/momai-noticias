@@ -522,7 +522,25 @@
     },
     {
       "name": "check_article_embed",
-      "description": "Internal UI command (check_article_embed).",
+      "description": "Verifica se a URL de um artigo pode ser exibida no leitor interno, bloqueando endereços de rede privada.",
+      "parameters": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "URL do artigo a ser verificada para exibição no leitor interno"
+          }
+        }
+      },
+      "permission": "allow",
+      "uiOnly": true
+    },
+    {
+      "name": "clear_cache",
+      "description": "Limpa o cache de artigos em memória e persistente e os metadados de requisição dos feeds.",
       "parameters": {
         "type": "object",
         "properties": {}
@@ -532,7 +550,25 @@
     },
     {
       "name": "discover_feed",
-      "description": "Internal UI command (discover_feed).",
+      "description": "Descobre possíveis feeds RSS/Atom a partir da URL de um site ou blog para cadastrar uma fonte personalizada.",
+      "parameters": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "URL do site, blog ou feed a ser analisada"
+          }
+        }
+      },
+      "permission": "allow",
+      "uiOnly": true
+    },
+    {
+      "name": "get_cache_stats",
+      "description": "Retorna estatísticas do cache de notícias: artigos em cache, salvos, retenção e última sincronização.",
       "parameters": {
         "type": "object",
         "properties": {}
@@ -542,7 +578,7 @@
     },
     {
       "name": "get_feed_feedback",
-      "description": "Internal UI command (get_feed_feedback).",
+      "description": "Retorna as reações (like/dislike) salvas por artigo para uso da interface.",
       "parameters": {
         "type": "object",
         "properties": {}
@@ -552,7 +588,7 @@
     },
     {
       "name": "get_profile",
-      "description": "Internal UI command (get_profile).",
+      "description": "Retorna o perfil de leitura atual do usuário, incluindo idiomas, interesses, fontes e afinidades.",
       "parameters": {
         "type": "object",
         "properties": {}
@@ -562,27 +598,75 @@
     },
     {
       "name": "list_saved_articles",
-      "description": "Internal UI command (list_saved_articles).",
+      "description": "Lista os artigos salvos pelo usuário em ordem decrescente de salvamento.",
       "parameters": {
         "type": "object",
         "properties": {}
+      },
+      "permission": "allow",
+      "uiOnly": true
+    },
+    {
+      "name": "prune_cache",
+      "description": "Remove do cache persistente os artigos mais antigos que o período de retenção informado.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "retentionDays": {
+            "type": "number",
+            "description": "Dias de retenção (padrão: o valor do perfil do usuário ou 3)"
+          }
+        }
       },
       "permission": "allow",
       "uiOnly": true
     },
     {
       "name": "record_interaction",
-      "description": "Internal UI command (record_interaction).",
+      "description": "Registra uma interação do usuário com um artigo (click, view ou save) para atualizar artigos vistos e afinidades.",
       "parameters": {
         "type": "object",
-        "properties": {}
+        "required": [
+          "type",
+          "articleId"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "click",
+              "view",
+              "save"
+            ],
+            "description": "Tipo de interação do usuário"
+          },
+          "articleId": {
+            "type": "string",
+            "description": "ID do artigo com o qual o usuário interagiu"
+          },
+          "sourceId": {
+            "type": "string",
+            "description": "ID da fonte do artigo (opcional)"
+          },
+          "topics": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Tópicos canônicos do artigo (opcional)"
+          },
+          "title": {
+            "type": "string",
+            "description": "Título do artigo para extração de termos de afinidade (opcional)"
+          }
+        }
       },
       "permission": "allow",
       "uiOnly": true
     },
     {
       "name": "refresh_feeds",
-      "description": "Internal UI command (refresh_feeds).",
+      "description": "Força a sincronização dos feeds ativos e retorna o total de artigos disponíveis no cache.",
       "parameters": {
         "type": "object",
         "properties": {}
@@ -592,20 +676,123 @@
     },
     {
       "name": "set_article_feedback",
-      "description": "Internal UI command (set_article_feedback).",
+      "description": "Define ou remove a reação (like/dislike) de um artigo e ajusta a afinidade aprendida do usuário.",
       "parameters": {
         "type": "object",
-        "properties": {}
+        "required": [
+          "articleId"
+        ],
+        "properties": {
+          "articleId": {
+            "type": "string",
+            "description": "ID do artigo a receber a reação"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "like",
+              "dislike"
+            ],
+            "description": "Reação a aplicar; envie null ou omita para remover a reação"
+          },
+          "sourceId": {
+            "type": "string",
+            "description": "ID da fonte do artigo (opcional)"
+          },
+          "topics": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Tópicos canônicos do artigo (opcional)"
+          },
+          "title": {
+            "type": "string",
+            "description": "Título do artigo para extração de termos de afinidade (opcional)"
+          }
+        }
       },
       "permission": "allow",
       "uiOnly": true
     },
     {
       "name": "update_profile",
-      "description": "Internal UI command (update_profile).",
+      "description": "Atualiza campos do perfil de leitura do usuário a partir da interface, como idiomas, interesses, fontes e retenção.",
       "parameters": {
         "type": "object",
-        "properties": {}
+        "required": [
+          "updates"
+        ],
+        "properties": {
+          "updates": {
+            "type": "object",
+            "description": "Campos parciais do perfil a atualizar",
+            "properties": {
+              "onboardingCompleted": {
+                "type": "boolean",
+                "description": "Se o onboarding foi concluído"
+              },
+              "languages": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Idiomas selecionados pelo usuário"
+              },
+              "interests": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Tópicos de interesse do usuário"
+              },
+              "followedSources": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "IDs das fontes seguidas"
+              },
+              "blockedSources": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "IDs das fontes bloqueadas"
+              },
+              "mutedKeywords": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Palavras-chave silenciadas"
+              },
+              "customSources": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "description": "Fonte personalizada cadastrada pelo usuário"
+                },
+                "description": "Fontes personalizadas do usuário"
+              },
+              "retentionDays": {
+                "type": "number",
+                "description": "Dias de retenção de artigos no cache (1 a 30)"
+              },
+              "autoSyncIntervalMinutes": {
+                "type": "number",
+                "description": "Intervalo de sincronização automática em minutos"
+              },
+              "tickerTypes": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Tipos de conteúdo exibidos na faixa de notícias"
+              }
+            }
+          }
+        }
       },
       "permission": "allow",
       "uiOnly": true
