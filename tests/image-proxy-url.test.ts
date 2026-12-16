@@ -32,6 +32,38 @@ describe('getProxiedImageUrl', () => {
     expect(getProxiedImageUrl('not-a-url')).toBeUndefined()
     expect(getProxiedImageUrl('/relative/foto.jpg')).toBeUndefined()
     expect(getProxiedImageUrl('ftp://example.com/foto.jpg')).toBeUndefined()
+    expect(getProxiedImageUrl('data:image/png;base64,AAAA')).toBeUndefined()
+    expect(getProxiedImageUrl('javascript:alert(1)')).toBeUndefined()
+  })
+
+  it('rejects private-network and credential-bearing image urls', () => {
+    const spy = vi.fn(proxyUrl)
+    hoisted.sdk.media = { proxyUrl: spy }
+    const privateUrls = [
+      'http://127.0.0.1/foto.jpg',
+      'http://localhost/foto.jpg',
+      'http://192.168.1.5/foto.jpg',
+      'http://10.0.0.2/foto.jpg',
+      'http://[::1]/foto.jpg',
+      'http://[::ffff:127.0.0.1]/foto.jpg',
+      'http://100.64.0.1/foto.jpg',
+      'http://printer.local/foto.jpg'
+    ]
+    for (const url of privateUrls) {
+      expect(getProxiedImageUrl(url)).toBeUndefined()
+    }
+    expect(getProxiedImageUrl('https://user:pass@example.com/foto.jpg')).toBeUndefined()
+    expect(spy).not.toHaveBeenCalled()
+  })
+
+  it('accepts uppercase http(s) schemes', () => {
+    expect(getProxiedImageUrl('HTTPS://example.com/foto.jpg')).toBe('HTTPS://example.com/foto.jpg')
+    expect(getProxiedImageUrl('HTTP://example.com/foto.jpg')).toBe('HTTP://example.com/foto.jpg')
+
+    const spy = vi.fn(proxyUrl)
+    hoisted.sdk.media = { proxyUrl: spy }
+    expect(getProxiedImageUrl('HTTPS://example.com/foto.jpg')).toBe(proxyUrl('HTTPS://example.com/foto.jpg'))
+    expect(spy).toHaveBeenCalledWith('HTTPS://example.com/foto.jpg')
   })
 
   it('returns the upgraded raw url when the host has no media namespace', () => {
