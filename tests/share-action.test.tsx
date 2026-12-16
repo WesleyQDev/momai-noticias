@@ -118,7 +118,7 @@ describe('momai-noticias share integration', () => {
     expect(mockShareOpen).toHaveBeenCalledWith(expectedShare)
   })
 
-  it('copies the article link and resets the feedback after the timeout', () => {
+  it('copies the article link and resets the feedback after the timeout', async () => {
     vi.useFakeTimers()
     const writeText = vi.fn().mockResolvedValue(undefined)
     const originalDescriptor = Object.getOwnPropertyDescriptor(window.navigator, 'clipboard')
@@ -136,7 +136,9 @@ describe('momai-noticias share integration', () => {
         />
       )
 
-      fireEvent.click(screen.getByTitle('Copiar link'))
+      await act(async () => {
+        fireEvent.click(screen.getByTitle('Copiar link'))
+      })
       expect(writeText).toHaveBeenCalledWith(sampleArticle.url)
       expect(screen.getByTitle('Link copiado!')).toBeTruthy()
 

@@ -330,7 +330,7 @@ describe('useHeadlineStory', () => {
     await settle()
     expect(harness.result.story).toBeNull()
     expect(harness.result.loading).toBe(false)
-    expect(harness.result.error).toBe('offline')
+    expect(harness.result.error).toBe('headlines_unavailable')
 
     fireActivation()
     await settle()

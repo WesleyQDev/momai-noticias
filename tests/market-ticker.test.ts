@@ -264,7 +264,7 @@ describe('market-ticker service', () => {
     const feed = buildTickerFeed([
       {
         symbol: 'USDBRL',
-        label: 'DÓLAR',
+        labelKey: 'app.ticker.quotes.usdbrl',
         price: 'R$ 5,00',
         changePercent: Number.NaN,
         direction: 'neutral'

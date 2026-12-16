@@ -394,6 +394,9 @@ describe('runtime reliability', () => {
     }))
     const p1 = runtime.__testing.fetchOgImage('https://example.com/og-page')
     const p2 = runtime.__testing.fetchOgImage('https://example.com/og-page')
+    for (let i = 0; i < 10 && fetchMock.mock.calls.length < 2; i += 1) {
+      await Promise.resolve()
+    }
     expect(fetchMock).toHaveBeenCalledTimes(2)
     pendingFetch.resolve?.({
       ok: true,

@@ -42,6 +42,12 @@ export const NewsListItem = memo(function NewsListItem({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [article.id, article.image])
 
+  const handleImageError = useCallback(() => setImageError(true), [])
+  const handleImageLoad = useCallback(() => {
+    if (displayImageUrl) markImageCached(displayImageUrl)
+    setImageLoaded(true)
+  }, [displayImageUrl])
+
   const isDifferentLanguage = article.language && !article.language.startsWith(locale.split('-')[0])
 
   return (

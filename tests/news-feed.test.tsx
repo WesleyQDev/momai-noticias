@@ -49,8 +49,8 @@ describe('NewsFeed without images', () => {
     expect(screen.getAllByText(articles[1].title).length).toBeGreaterThan(0)
     expect(screen.getAllByText(articles[2].title).length).toBeGreaterThan(0)
 
-    const leadTitle = screen.getAllByRole('heading', { name: articles[0].title })[0]
-    fireEvent.click(leadTitle)
+    const leadButton = screen.getByRole('button', { name: articles[0].title })
+    fireEvent.click(leadButton)
     expect(onArticleClick).toHaveBeenCalledWith(articles[0])
 
     onArticleClick.mockClear()

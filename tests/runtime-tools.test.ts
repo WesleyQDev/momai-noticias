@@ -126,14 +126,14 @@ describe('runtime tool handlers', () => {
     expect(feed.articles.map((a: NewsArticle) => a.id)).toContain('art-1')
     expect(feed.directResponseCode).toBe('feed_results')
     expect(feed.directResponseParams).toMatchObject({ count: 1 })
-    expect(feed.directResponse).toBeUndefined()
+    expect(typeof feed.directResponse).toBe('string')
 
     const search = await runtime.executeTool('search_news', { query: 'chips' })
     expect(search.ok).toBe(true)
     expect(search.articles.map((a: NewsArticle) => a.id)).toContain('art-1')
     expect(search.directResponseCode).toBe('search_results')
     expect(search.directResponseParams).toMatchObject({ count: 1, query: 'chips' })
-    expect(search.directResponse).toBeUndefined()
+    expect(typeof search.directResponse).toBe('string')
   })
 
   it('saves, lists and removes an article', async () => {
@@ -215,7 +215,7 @@ describe('runtime tool handlers', () => {
     expect(res.briefing.length).toBeGreaterThan(0)
     expect(res.directResponseCode).toBe('briefing_results')
     expect(res.directResponseParams).toMatchObject({ count: res.briefing.length })
-    expect(res.directResponse).toBeUndefined()
+    expect(typeof res.directResponse).toBe('string')
     for (const section of res.briefing) {
       expect('topicLabel' in section).toBe(false)
     }

@@ -62,7 +62,7 @@ export const tools: RuntimeToolDefinition[] = [
       "properties": {
         "topic": {
           "type": "string",
-          "description": "Tópico específico (ex: 'tecnologia', 'economia', 'ciencia', 'politica', 'esportes', 'games', 'cultura', 'mundo')"
+          "description": "Tópico específico (ex: 'tecnologia', 'economia', 'politica', 'ciencia', 'esportes', 'cultura', 'games', 'saude', 'mundo', 'geral')"
         },
         "language": {
           "type": "string",
@@ -897,8 +897,15 @@ function articleFreshnessTimestamp(article: { publishedAt?: unknown; fetchedAt?:
 }
 
 function isArticleExpired(article: { publishedAt?: unknown; fetchedAt?: unknown }, cutoff: number): boolean {
-  const timestamp = articleFreshnessTimestamp(article)
-  return timestamp === 0 || timestamp < cutoff
+  const now = Date.now()
+  const published = finiteTimestamp(article.publishedAt)
+  const effective =
+    published > 0 && published <= now
+      ? published
+      : finiteTimestamp(article.fetchedAt) > 0
+        ? Math.min(finiteTimestamp(article.fetchedAt), now)
+        : 0
+  return effective === 0 || effective < cutoff
 }
 
 function migrateStoredArticle(article: StoredArticle): { article: StoredArticle; changed: boolean } {
@@ -1842,7 +1849,8 @@ async function executeToolInternal(toolName: string, args: Record<string, any> =
         ...(session ? { cursor: session.cursor, nextOffset: page.nextOffset, offset: pageOffset } : {}),
         syncing,
         directResponseCode: sliced.length === 0 ? 'feed_empty' : 'feed_results',
-        directResponseParams: sliced.length === 0 ? {} : { count: sliced.length }
+        directResponseParams: sliced.length === 0 ? {} : { count: sliced.length },
+        directResponse: sliced.slice(0, 5).map((a, i) => formatMarkdownArticleLine(a, i)).join('\n')
       }
     }
 
@@ -1874,7 +1882,8 @@ async function executeToolInternal(toolName: string, args: Record<string, any> =
         directResponseCode: sliced.length === 0 ? 'search_empty' : 'search_results',
         directResponseParams: sliced.length === 0
           ? { query }
-          : { count: matched.length, query }
+          : { count: matched.length, query },
+        directResponse: [escapedQuery, ...sliced.slice(0, 5).map((a, i) => formatMarkdownArticleLine(a, i))].join('\n')
       }
     }
 
@@ -1916,7 +1925,12 @@ async function executeToolInternal(toolName: string, args: Record<string, any> =
         briefing,
         generatedAt: Date.now(),
         directResponseCode: 'briefing_results',
-        directResponseParams: { count: briefing.length }
+        directResponseParams: { count: briefing.length },
+        directResponse: briefing
+          .flatMap((section) => section.articles)
+          .slice(0, 10)
+          .map((a, i) => formatMarkdownArticleLine(a, i))
+          .join('\n')
       }
     }
 
@@ -2238,10 +2252,17 @@ async function executeToolInternal(toolName: string, args: Record<string, any> =
 
       const safeUrl = safeArticleUrl(url)
       if (!safeUrl) {
+        let privateTarget = false
+        try {
+          const parsed = new URL(url)
+          privateTarget =
+            (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+            isPrivateNetworkUrl(url)
+        } catch {}
         return {
           ok: true,
           embeddable: false,
-          reason: isPrivateNetworkUrl(url) ? 'private_network' : 'invalid_url'
+          reason: privateTarget ? 'private_network' : 'invalid_url'
         }
       }
 

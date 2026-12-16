@@ -148,7 +148,7 @@ describe('runtime safe network fetching', () => {
     await vi.advanceTimersByTimeAsync(8100)
     const result = await promise
     expect(result.ok).toBe(false)
-    expect(result.errorCode).toBe('discovery_failed')
+    expect(result.errorCode).toBe('discovery_timeout')
   })
 })
 

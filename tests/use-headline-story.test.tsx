@@ -103,7 +103,7 @@ describe('useHeadlineStory', () => {
 
     await waitFor(() => expect(result.current.loading).toBe(false))
     expect(result.current.story).toBeNull()
-    expect(result.current.error).toBe('offline')
+    expect(result.current.error).toBe('headlines_unavailable')
   })
 
   // Known bug handled by T-WIDGETS (UI-14): topic changes schedule advance

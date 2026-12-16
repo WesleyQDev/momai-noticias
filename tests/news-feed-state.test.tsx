@@ -73,7 +73,7 @@ describe('NewsFeed layout without images', () => {
     )
 
     expect((markup.match(/<article/g) || []).length).toBe(3)
-    expect(markup.split('Titulo a1').length - 1).toBe(1)
+    expect((markup.match(/>Titulo a1</g) || []).length).toBe(1)
   })
 })
 

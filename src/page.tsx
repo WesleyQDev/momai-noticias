@@ -673,6 +673,15 @@ export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsAct
     setShowSettings(true)
   }
 
+  const handleQuoteClick = useCallback((quoteKey: string) => {
+    const searchTerm = translateQuoteLabel(quoteKey, t) || quoteKey
+    lastFeedTabRef.current = 'economia'
+    setSelectedArticle(null)
+    setActiveTab('economia')
+    setSearchQuery(searchTerm)
+    scrollFeedToTop(scrollContainerRef.current)
+  }, [t])
+
   useEffect(() => {
     if (showOnboarding) {
       wasOnboardingOpenRef.current = true
@@ -774,15 +783,6 @@ export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsAct
     }
     scrollFeedToTop(scrollContainerRef.current)
   }
-
-  const handleQuoteClick = useCallback((quoteKey: string) => {
-    const searchTerm = translateQuoteLabel(quoteKey, t) || quoteKey
-    lastFeedTabRef.current = 'economia'
-    setSelectedArticle(null)
-    setActiveTab('economia')
-    setSearchQuery(searchTerm)
-    scrollFeedToTop(scrollContainerRef.current)
-  }, [t])
 
   return (
     <div ref={scrollContainerRef} className={THEME_CLASSES.container}>

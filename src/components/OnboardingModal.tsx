@@ -108,7 +108,6 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
       setIsSubmitting(false)
     }
   }
-  }
 
   const visibleInterestCount = countVisibleInterests(draft.interests)
 

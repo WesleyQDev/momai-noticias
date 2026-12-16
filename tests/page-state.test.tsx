@@ -81,6 +81,7 @@ vi.mock('react', () => ({
   useRef: harness.useRef,
   useCallback: harness.useCallback,
   useEffect: harness.useEffect,
+  memo: (component: any) => component,
   default: {}
 }))
 
@@ -339,33 +340,36 @@ describe('NewsPage state flows', () => {
       profile: profile({ onboardingCompleted: false })
     })
 
+    const onboardingOf = (root: any) => findElement(root, (element) => element.type === OnboardingModal)
     let tree = renderPage()
     await flushMicrotasks()
     tree = renderPage()
-    expect(tree.type).toBe(OnboardingModal)
+    let onboarding = onboardingOf(tree)
+    expect(onboarding).toBeTruthy()
 
     // Initial feed load is the only getFeed call so far.
     expect(apiMock.getFeed).toHaveBeenCalledTimes(1)
 
     apiMock.updateProfile.mockResolvedValueOnce({ ok: false })
-    const failed = await tree.props.onComplete(profile({ onboardingCompleted: true }))
+    const failed = await onboarding!.props.onComplete(profile({ onboardingCompleted: true }))
     expect(failed).toBe(false)
     tree = renderPage()
-    expect(tree.type).toBe(OnboardingModal)
+    onboarding = onboardingOf(tree)
+    expect(onboarding).toBeTruthy()
     expect(apiMock.refreshFeeds).not.toHaveBeenCalled()
 
     apiMock.updateProfile.mockResolvedValueOnce({
       ok: true,
       profile: profile({ onboardingCompleted: true, followedSources: ['g1-geral'] })
     })
-    const ok = await tree.props.onComplete(profile({ onboardingCompleted: true }))
+    const ok = await onboarding!.props.onComplete(profile({ onboardingCompleted: true }))
     expect(ok).toBe(true)
     await flushMicrotasks()
     tree = renderPage()
     await flushMicrotasks()
     tree = renderPage()
 
-    expect(tree.type).not.toBe(OnboardingModal)
+    expect(onboardingOf(tree)).toBeNull()
     expect(apiMock.refreshFeeds).toHaveBeenCalledTimes(1)
     // One initial load + one post-onboarding refresh, no duplicate effect load.
     expect(apiMock.getFeed).toHaveBeenCalledTimes(2)
@@ -526,14 +530,15 @@ describe('NewsPage state flows', () => {
     const header = findElement(tree, (element) => element.type === NewsHeader)
     header.props.onOpenSettings()
     tree = renderPage()
-    expect(tree.type).toBe(SourcesSettingsModal)
+    const settings = findElement(tree, (element) => element.type === SourcesSettingsModal)
+    expect(settings).toBeTruthy()
 
     apiMock.updateProfile.mockResolvedValueOnce({ ok: false })
-    expect(await tree.props.onSave({ languages: ['en-US'] })).toBe(false)
+    expect(await settings!.props.onSave({ languages: ['en-US'] })).toBe(false)
     expect(apiMock.refreshFeeds).not.toHaveBeenCalled()
 
     apiMock.updateProfile.mockResolvedValueOnce({ ok: true, profile: profile() })
-    expect(await tree.props.onSave({ languages: ['en-US'] })).toBe(true)
+    expect(await settings!.props.onSave({ languages: ['en-US'] })).toBe(true)
     await flushMicrotasks()
     expect(apiMock.refreshFeeds).toHaveBeenCalledTimes(1)
   })
