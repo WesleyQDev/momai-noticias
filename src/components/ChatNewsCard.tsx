@@ -5,12 +5,14 @@ import { useExtensionLocale, formatRelativeTime } from '../services/i18n'
 import { navigateTo } from '../registry-bridge'
 import { THEME_CLASSES } from '../services/theme'
 import { getProxiedImageUrl } from '../services/image-proxy-url'
-import sdk from 'momai:sdk'
+import { canShare, shareArticle } from '../services/share-article'
+import { buildImageResetKey } from '../services/image-key'
 
 export const ChatNewsCard: React.FC<{ data?: { articles?: NewsArticle[]; query?: string; total?: number } }> = ({ data }) => {
   const { t } = useExtensionLocale()
   const articles = data?.articles || []
   const query = data?.query
+  const shareAvailable = canShare()
   const [brokenImageKeys, setBrokenImageKeys] = useState<ReadonlySet<string>>(() => new Set())
 
   if (articles.length === 0) {
@@ -35,7 +37,7 @@ export const ChatNewsCard: React.FC<{ data?: { articles?: NewsArticle[]; query?:
       <div className="flex flex-col gap-2.5">
         {articles.slice(0, 4).map((art) => {
           const imageUrl = getProxiedImageUrl(art.image)
-          const imageKey = art.id || art.url
+          const imageKey = buildImageResetKey(art.id, art.url, imageUrl)
           const showImage = Boolean(imageUrl) && !brokenImageKeys.has(imageKey)
           return (
           <a
@@ -43,7 +45,7 @@ export const ChatNewsCard: React.FC<{ data?: { articles?: NewsArticle[]; query?:
             href={art.url}
             target="_blank"
             rel="noopener noreferrer"
-            className="group flex items-start gap-2.5 p-2 rounded-lg bg-sidebar hover:bg-input transition-colors"
+            className={`group flex items-start gap-2.5 p-2 rounded-lg bg-sidebar hover:bg-input transition-colors ${THEME_CLASSES.focusRing}`}
           >
             {showImage && (
               <div className="w-14 h-14 rounded-md overflow-hidden shrink-0 bg-input shadow-xs">
@@ -74,24 +76,23 @@ export const ChatNewsCard: React.FC<{ data?: { articles?: NewsArticle[]; query?:
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={(e) => {
-                e.preventDefault()
-                e.stopPropagation()
-                sdk.share?.open({
-                  title: art.title,
-                  text: art.summary || art.title,
-                  url: art.url
-                })
-              }}
-              title={t('app.share')}
-              className="p-1.5 self-center text-text-muted hover:text-accent transition-colors shrink-0 rounded-md hover:bg-input"
-            >
-              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M7.217 10.907a2.25 2.25 0 100 2.186m0-2.186c.18.324.283.696.283 1.093s-.103.77-.283 1.093m0-2.186l9.566-5.314m-9.566 7.5l9.566 5.314m0 0a2.25 2.25 0 103.935 2.186 2.25 2.25 0 00-3.935-2.186zm0-12.814a2.25 2.25 0 103.933-2.185 2.25 2.25 0 00-3.933 2.185z" />
-              </svg>
-            </button>
+            {shareAvailable && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  void shareArticle(art)
+                }}
+                title={t('app.share')}
+                aria-label={t('app.share')}
+                className={`p-1.5 self-center text-text-muted hover:text-accent transition-colors shrink-0 rounded-md hover:bg-input ${THEME_CLASSES.focusRing}`}
+              >
+                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} aria-hidden="true" focusable="false">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M7.217 10.907a2.25 2.25 0 100 2.186m0-2.186c.18.324.283.696.283 1.093s-.103.77-.283 1.093m0-2.186l9.566-5.314m-9.566 7.5l9.566 5.314m0 0a2.25 2.25 0 103.935 2.186 2.25 2.25 0 00-3.935-2.186zm0-12.814a2.25 2.25 0 103.933-2.185 2.25 2.25 0 00-3.933 2.185z" />
+                </svg>
+              </button>
+            )}
           </a>
           )
         })}

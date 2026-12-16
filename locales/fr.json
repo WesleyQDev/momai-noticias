@@ -3,6 +3,7 @@
     "title": "Actualités",
     "subtitle": "Votre flux d'actualités et d'articles personnalisé",
     "searchPlaceholder": "Rechercher des actualités, articles ou sujets...",
+    "clearSearch": "Effacer la recherche",
     "refresh": "Actualiser le flux",
     "refreshing": "Actualisation en cours...",
     "settings": "Sources et Préférences",

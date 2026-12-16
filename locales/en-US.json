@@ -3,6 +3,7 @@
     "title": "News",
     "subtitle": "Your personalized feed of top stories and articles",
     "searchPlaceholder": "Search news, articles, or topics...",
+    "clearSearch": "Clear search",
     "refresh": "Refresh feed",
     "refreshing": "Refreshing news...",
     "settings": "Sources & Preferences",
