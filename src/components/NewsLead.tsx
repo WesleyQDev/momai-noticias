@@ -5,6 +5,7 @@ import type { ArticleFeedback, NewsArticle } from '../services/types'
 import { useExtensionLocale, formatRelativeTime } from '../services/i18n'
 import sdk from 'momai:sdk'
 import { isImageCached, markImageCached } from '../services/image-cache'
+import { getProxiedImageUrl } from '../services/image-proxy-url'
 
 interface NewsLeadProps {
   article: NewsArticle
@@ -26,13 +27,15 @@ export const NewsLead: React.FC<NewsLeadProps> = ({
   const { t } = useExtensionLocale()
   const [copied, setCopied] = useState(false)
   const [currentImage, setCurrentImage] = useState(article.image)
+  const [usingFallbackThumb, setUsingFallbackThumb] = useState(false)
   const [imageError, setImageError] = useState(false)
-  const [imageLoaded, setImageLoaded] = useState(() => isImageCached(article.image))
+  const [imageLoaded, setImageLoaded] = useState(() => isImageCached(getProxiedImageUrl(article.image)))
 
   useEffect(() => {
     setImageError(false)
     setCurrentImage(article.image)
-    if (isImageCached(article.image)) {
+    setUsingFallbackThumb(false)
+    if (isImageCached(getProxiedImageUrl(article.image))) {
       setImageLoaded(true)
     }
   }, [article.id, article.image])
@@ -42,6 +45,7 @@ export const NewsLead: React.FC<NewsLeadProps> = ({
     if (currentImage && /_v2_(900x506|300x200)/.test(currentImage)) {
       const fallback = currentImage.replace(/_v2_(900x506|300x200)/, '_v2_142x100')
       if (fallback !== currentImage) {
+        setUsingFallbackThumb(true)
         setCurrentImage(fallback)
         return
       }
@@ -77,7 +81,13 @@ export const NewsLead: React.FC<NewsLeadProps> = ({
   }
 
   const topic = article.canonicalTopics?.[0] || 'geral'
-  const hasImage = Boolean(currentImage) && !imageError
+  // currentImage stays raw for the UOL dimension fallback above; only the
+  // rendered src (and its cache keys) go through the host proxy. Keep the
+  // explicit low-res fallback instead of letting the upgrader undo it.
+  const proxiedImageUrl = getProxiedImageUrl(currentImage, {
+    skipUpgrade: usingFallbackThumb
+  })
+  const hasImage = Boolean(proxiedImageUrl) && !imageError
 
   return (
     <article
@@ -87,11 +97,11 @@ export const NewsLead: React.FC<NewsLeadProps> = ({
       {hasImage && (
         <div className="w-full h-56 sm:h-64 overflow-hidden rounded-xl bg-sidebar relative shadow-xs">
           <img
-            src={currentImage}
+            src={proxiedImageUrl}
             alt={article.title}
             onError={handleImageError}
             onLoad={() => {
-              if (currentImage) markImageCached(currentImage)
+              if (proxiedImageUrl) markImageCached(proxiedImageUrl)
               setImageLoaded(true)
             }}
             className={`w-full h-full object-cover transition-opacity duration-300 ${

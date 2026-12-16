@@ -40,6 +40,9 @@ declare module 'momai:sdk' {
       close(): void
     }
     locale?: string
+    media?: {
+      proxyUrl?: (remoteUrl: string) => string
+    }
   }
 
   const sdk: MomAISDK

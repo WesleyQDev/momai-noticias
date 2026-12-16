@@ -1,40 +1,68 @@
 // src/components/OnboardingModal.tsx
-import React, { useState } from 'react'
-import newsIconPng from '../../icon.png'
+import React, { useMemo, useState } from 'react'
 import type { UserProfile, CanonicalTopic, FeedSource } from '../services/types'
 import { useExtensionLocale, translateErrorCode } from '../services/i18n'
-import { THEME_CLASSES } from '../services/theme'
 import { newsApi } from '../services/api'
-import { AVAILABLE_LANGUAGES, CANONICAL_TOPICS, TICKER_NEWS_TYPES } from '../services/onboarding-options'
+import {
+  AVAILABLE_LANGUAGES,
+  CANONICAL_TOPICS,
+  TICKER_NEWS_TYPES
+} from '../services/onboarding-options'
+import {
+  buildCompletedProfile,
+  countVisibleInterests,
+  filterSourcesByQuery,
+  formatCleanDomain,
+  formatEditionDate,
+  resolveInitialInterests,
+  resolveInitialLanguages,
+  toggleAllSourcesForLanguage,
+  toggleLanguageWithSources,
+  toggleTopicSelection
+} from '../services/onboarding-state'
+import {
+  CheckIcon,
+  CloseIcon,
+  LanguageFlag,
+  NewsTypeIcon,
+  PlusIcon,
+  SearchIcon,
+  TopicIcon
+} from './OnboardingIcons'
 
 interface OnboardingModalProps {
   initialProfile: UserProfile
   curatedSources: FeedSource[]
   onComplete: (profile: UserProfile) => void
   onClose?: () => void
+  initialStep?: 1 | 2 | 3
 }
+
+const STAGES = [
+  { id: 1 as const, labelKey: 'onboarding.tabPreferences' },
+  { id: 2 as const, labelKey: 'onboarding.tabSources' },
+  { id: 3 as const, labelKey: 'onboarding.tabDisplay' }
+]
+
+const FOCUS_RING_CLASS =
+  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:ring-offset-2 focus-visible:ring-offset-bg'
 
 export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   initialProfile,
   curatedSources,
-  onComplete
+  onComplete,
+  initialStep = 1
 }) => {
   const { t, locale } = useExtensionLocale()
-  const [step, setStep] = useState(1)
+  const [step, setStep] = useState<1 | 2 | 3>(initialStep)
 
-  const [languages, setLanguages] = useState<string[]>(() => {
-    if (initialProfile.languages && initialProfile.languages.length > 0) {
-      return initialProfile.languages
-    }
-    return [locale.includes('en') ? 'en-US' : 'pt-BR']
-  })
+  const [languages, setLanguages] = useState<string[]>(() =>
+    resolveInitialLanguages(initialProfile.languages, locale)
+  )
 
-  const [interests, setInterests] = useState<CanonicalTopic[]>(() => {
-    if (initialProfile.interests && initialProfile.interests.length > 0) {
-      return initialProfile.interests
-    }
-    return ['tecnologia', 'economia', 'mundo', 'ciencia', 'esportes', 'cultura', 'games', 'saude', 'geral']
-  })
+  const [interests, setInterests] = useState<CanonicalTopic[]>(() =>
+    resolveInitialInterests(initialProfile.interests)
+  )
 
   const [tickerTypes, setTickerTypes] = useState<string[]>(() => {
     if (initialProfile.tickerTypes && initialProfile.tickerTypes.length > 0) {
@@ -47,80 +75,116 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
     if (initialProfile.followedSources && initialProfile.followedSources.length > 0) {
       return initialProfile.followedSources
     }
-    const initialLang = locale.includes('en') ? 'en-US' : 'pt-BR'
-    return curatedSources.filter((s) => s.language === initialLang).map((s) => s.id)
+    const initialLangs = resolveInitialLanguages(initialProfile.languages, locale)
+    return curatedSources
+      .filter((source) => initialLangs.includes(source.language))
+      .map((source) => source.id)
   })
 
-  const [mutedKeywords, setMutedKeywords] = useState<string[]>(() => {
-    return initialProfile.mutedKeywords || []
-  })
+  const [mutedKeywords, setMutedKeywords] = useState<string[]>(
+    () => initialProfile.mutedKeywords || []
+  )
   const [newKeyword, setNewKeyword] = useState('')
-
+  const [sourceFilter, setSourceFilter] = useState('')
   const [customUrl, setCustomUrl] = useState('')
   const [isAddingCustom, setIsAddingCustom] = useState(false)
-  const [customMessage, setCustomMessage] = useState<{ text: string; isError?: boolean } | null>(null)
+  const [customMessage, setCustomMessage] = useState<{ text: string; isError?: boolean } | null>(
+    null
+  )
+  const [addedCustomSources, setAddedCustomSources] = useState<FeedSource[]>([])
 
-  const toggleTickerType = (typeId: string) => {
-    setTickerTypes((prev) => {
-      if (prev.includes(typeId)) {
-        return prev.filter((id) => id !== typeId)
+  const editionDate = useMemo(() => formatEditionDate(locale), [locale])
+
+  const allSources = useMemo(() => {
+    const combined = [
+      ...curatedSources,
+      ...(initialProfile.customSources || []),
+      ...addedCustomSources
+    ]
+    const seen = new Set<string>()
+    const unique: FeedSource[] = []
+    for (const source of combined) {
+      if (source && source.id && !seen.has(source.id)) {
+        seen.add(source.id)
+        unique.push(source)
       }
-      return [...prev, typeId]
-    })
-  }
+    }
+    return unique
+  }, [curatedSources, initialProfile.customSources, addedCustomSources])
+
+  const filteredSources = useMemo(
+    () => filterSourcesByQuery(allSources, sourceFilter),
+    [allSources, sourceFilter]
+  )
+
+  const customSourceIds = useMemo(
+    () =>
+      new Set([
+        ...(initialProfile.customSources || []).map((source) => source.id),
+        ...addedCustomSources.map((source) => source.id)
+      ]),
+    [initialProfile.customSources, addedCustomSources]
+  )
+
+  const extraCustomSources = useMemo(
+    () =>
+      filteredSources.filter(
+        (source) =>
+          (source.isCustom || customSourceIds.has(source.id)) &&
+          !languages.includes(source.language)
+      ),
+    [filteredSources, customSourceIds, languages]
+  )
+
+  const hasVisibleLanguageSources = useMemo(
+    () =>
+      languages.some((langCode) =>
+        filteredSources.some((source) => source.language === langCode)
+      ),
+    [filteredSources, languages]
+  )
 
   const toggleLanguage = (code: string) => {
-    setLanguages((prev) => {
-      let nextLangs: string[]
-      if (prev.includes(code)) {
-        if (prev.length === 1) return prev
-        nextLangs = prev.filter((c) => c !== code)
-        // Remove sources of removed language
-        setFollowedSources((prevSources) => {
-          const removed = new Set(curatedSources.filter((s) => s.language === code).map((s) => s.id))
-          return prevSources.filter((id) => !removed.has(id))
-        })
-      } else {
-        nextLangs = [...prev, code]
-        // Automatically follow all curated sources of the newly added language
-        setFollowedSources((prevSources) => {
-          const added = curatedSources.filter((s) => s.language === code).map((s) => s.id)
-          return Array.from(new Set([...prevSources, ...added]))
-        })
-      }
-      return nextLangs
+    const next = toggleLanguageWithSources({
+      code,
+      languages,
+      followedSources,
+      curatedSources
     })
+    setLanguages(next.languages)
+    setFollowedSources(next.followedSources)
   }
 
   const toggleInterest = (topic: CanonicalTopic) => {
-    setInterests((prev) => {
-      if (prev.includes(topic)) {
-        if (prev.length === 1) return prev
-        return prev.filter((t) => t !== topic)
-      }
-      return [...prev, topic]
-    })
+    setInterests((prev) => toggleTopicSelection(prev, topic))
+  }
+
+  const toggleTickerType = (typeId: string) => {
+    setTickerTypes((prev) =>
+      prev.includes(typeId) ? prev.filter((id) => id !== typeId) : [...prev, typeId]
+    )
   }
 
   const toggleFollowSource = (sourceId: string) => {
-    setFollowedSources((prev) => {
-      if (prev.includes(sourceId)) {
-        return prev.filter((id) => id !== sourceId)
-      }
-      return [...prev, sourceId]
-    })
+    setFollowedSources((prev) =>
+      prev.includes(sourceId) ? prev.filter((id) => id !== sourceId) : [...prev, sourceId]
+    )
+  }
+
+  const handleToggleAllInGroup = (groupIds: string[]) => {
+    setFollowedSources((prev) => toggleAllSourcesForLanguage(prev, groupIds))
   }
 
   const handleAddKeyword = () => {
     const trimmed = newKeyword.trim().toLowerCase()
     if (trimmed && !mutedKeywords.includes(trimmed)) {
-      setMutedKeywords([...mutedKeywords, trimmed])
+      setMutedKeywords((prev) => [...prev, trimmed])
       setNewKeyword('')
     }
   }
 
   const handleRemoveKeyword = (kw: string) => {
-    setMutedKeywords(mutedKeywords.filter((k) => k !== kw))
+    setMutedKeywords((prev) => prev.filter((item) => item !== kw))
   }
 
   const handleAddCustomSource = async () => {
@@ -130,8 +194,12 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
     try {
       const res = await newsApi.addCustomSource(customUrl.trim())
       if (res.ok && res.source) {
+        const added = res.source
         setCustomMessage({ text: t('onboarding.customSourceAdded') })
-        setFollowedSources((prev) => [...prev, res.source!.id])
+        setFollowedSources((prev) => (prev.includes(added.id) ? prev : [...prev, added.id]))
+        setAddedCustomSources((prev) =>
+          prev.some((source) => source.id === added.id) ? prev : [...prev, added]
+        )
         setCustomUrl('')
       } else {
         setCustomMessage({ text: translateErrorCode(res.errorCode, t), isError: true })
@@ -144,89 +212,174 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   }
 
   const handleFinish = (isSkip = false) => {
-    const finalLanguages = languages.length > 0 ? languages : ['pt-BR']
-    const finalInterests: CanonicalTopic[] = interests.length > 0 ? interests : ['tecnologia', 'economia', 'mundo', 'geral']
-    const finalFollowed = isSkip && followedSources.length === 0
-      ? curatedSources.filter((s) => finalLanguages.includes(s.language)).map((s) => s.id)
-      : followedSources.length > 0
-        ? followedSources
-        : curatedSources.filter((s) => finalLanguages.includes(s.language)).map((s) => s.id)
+    onComplete(
+      buildCompletedProfile({
+        initialProfile,
+        languages,
+        interests,
+        followedSources,
+        mutedKeywords,
+        tickerTypes,
+        addedCustomSources,
+        curatedSources,
+        isSkip
+      })
+    )
+  }
 
-    const updatedProfile: UserProfile = {
-      ...initialProfile,
-      onboardingCompleted: true,
-      languages: finalLanguages,
-      interests: finalInterests,
-      followedSources: finalFollowed,
-      mutedKeywords,
-      tickerTypes
-    }
+  const visibleInterestCount = countVisibleInterests(interests)
+  const formatSelectedCount = (count: number) =>
+    count === 1 ? t('onboarding.selectedCountOne') : t('onboarding.selectedCount', { count })
 
-    onComplete(updatedProfile)
+  const renderCheckCircle = (isSelected: boolean) => (
+    <span
+      className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full transition-colors ${
+        isSelected
+          ? 'bg-accent text-bg'
+          : 'border border-border/70 text-transparent group-hover:border-border'
+      }`}
+    >
+      <CheckIcon className="h-3 w-3" />
+    </span>
+  )
+
+  const renderSourceRow = (source: FeedSource) => {
+    const isFollowed = followedSources.includes(source.id)
+    const domain = formatCleanDomain(source.homepage)
+    const monogram = source.title.trim().charAt(0).toUpperCase() || 'N'
+
+    return (
+      <button
+        key={source.id}
+        type="button"
+        onClick={() => toggleFollowSource(source.id)}
+        aria-pressed={isFollowed}
+        className={`group flex w-full items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left transition-colors ${FOCUS_RING_CLASS} ${
+          isFollowed
+            ? 'border-accent/50 bg-accent/10'
+            : 'border-border/70 bg-card/60 hover:border-border hover:bg-card'
+        }`}
+      >
+        <span
+          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-xs font-bold transition-colors ${
+            isFollowed
+              ? 'bg-accent/15 text-accent'
+              : 'bg-sidebar text-text-muted group-hover:text-text'
+          }`}
+          aria-hidden="true"
+        >
+          {monogram}
+        </span>
+
+        <span className="min-w-0 flex-1">
+          <span
+            className={`block truncate text-xs transition-colors ${
+              isFollowed
+                ? 'font-semibold text-text'
+                : 'font-medium text-text-muted group-hover:text-text'
+            }`}
+          >
+            {source.title}
+          </span>
+          {domain && (
+            <span className="block truncate text-[11px] text-text-muted">{domain}</span>
+          )}
+        </span>
+
+        {renderCheckCircle(isFollowed)}
+      </button>
+    )
   }
 
   return (
-    <div className="w-full h-full bg-bg text-text flex flex-col font-sans overflow-y-auto">
-      {/* Top Header Bar */}
-      <header className="border-b border-border bg-card px-6 py-4 flex items-center justify-between shrink-0 sticky top-0 z-10 shadow-xs">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 flex items-center justify-center shrink-0">
-            <img
-              src={newsIconPng}
-              alt="MomAI Notícias"
-              className="w-10 h-10 object-contain select-none"
-            />
-          </div>
-          <div>
-            <h1 className="text-base font-bold text-text">
-              {t('app.title')}
-            </h1>
-            <p className="text-xs text-text-muted">
-              {t('onboarding.title')}
-            </p>
-          </div>
-        </div>
+    <div className="flex h-full w-full flex-col overflow-hidden bg-bg font-sans text-text">
+      <header className="shrink-0 border-b border-border/60 bg-bg">
+        <div className="mx-auto w-full max-w-2xl px-6">
+          <div className="flex h-14 items-center justify-between gap-4">
+            <div className="flex min-w-0 items-center gap-3">
+              <div className="flex shrink-0 items-baseline gap-1.5">
+                <span className="text-lg font-extrabold tracking-tight text-text">MomAI</span>
+                <span className="text-lg font-extrabold tracking-tight text-accent">
+                  {t('app.title')}
+                </span>
+              </div>
+              {editionDate && (
+                <>
+                  <span className="hidden h-3.5 w-px bg-border/60 sm:block" aria-hidden="true" />
+                  <span className="hidden truncate text-xs capitalize text-text-muted sm:block">
+                    {editionDate}
+                  </span>
+                </>
+              )}
+            </div>
 
-        <button
-          onClick={() => handleFinish(true)}
-          className="text-xs font-semibold text-text-muted hover:text-text px-3 py-1.5 rounded-lg hover:bg-input transition-colors"
-        >
-          {t('onboarding.skip')} →
-        </button>
+            <button
+              type="button"
+              onClick={() => handleFinish(true)}
+              className={`shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-medium text-text-muted transition-colors hover:bg-input/50 hover:text-text ${FOCUS_RING_CLASS}`}
+            >
+              {t('onboarding.skip')}
+            </button>
+          </div>
+
+          <nav
+            className="flex items-center gap-6 overflow-x-auto"
+            aria-label={t('onboarding.title')}
+          >
+            {STAGES.map((stage) => {
+              const isActive = stage.id === step
+              return (
+                <button
+                  key={stage.id}
+                  type="button"
+                  onClick={() => setStep(stage.id)}
+                  aria-current={isActive ? 'step' : undefined}
+                  className={`relative flex shrink-0 items-center gap-1.5 whitespace-nowrap py-3 text-xs transition-colors ${FOCUS_RING_CLASS} ${
+                    isActive
+                      ? 'font-semibold text-text'
+                      : 'font-medium text-text-muted hover:text-text'
+                  }`}
+                >
+                  <span>{t(stage.labelKey)}</span>
+                  {stage.id === 2 && (
+                    <span className="rounded-full bg-sidebar px-2 py-0.5 text-[11px] font-medium tabular-nums text-text-muted">
+                      {followedSources.length}
+                    </span>
+                  )}
+                  {isActive && (
+                    <span className="absolute bottom-0 left-0 right-0 h-0.5 bg-accent" />
+                  )}
+                </button>
+              )
+            })}
+          </nav>
+        </div>
       </header>
 
-      {/* Center Container */}
-      <main className="flex-1 max-w-3xl w-full mx-auto px-4 py-6 sm:py-8 flex flex-col justify-between shrink-0">
-        <div className="space-y-6">
-          {/* Progress Bar & Header */}
-          <div className="space-y-3">
-            <div className="flex items-center justify-between text-xs text-text-muted font-medium">
-              <span>{t('onboarding.stepOf', { step, total: 5 })}</span>
-              <span>{t('onboarding.percent', { percent: Math.round((step / 5) * 100) })}</span>
-            </div>
-            <div className="h-2 w-full bg-sidebar rounded-full overflow-hidden border border-border/50">
-              <div
-                className="h-full bg-text transition-all duration-300 rounded-full"
-                style={{ width: `${(step / 5) * 100}%` }}
-              />
-            </div>
-          </div>
+      <main className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto w-full max-w-2xl px-6 py-6 sm:py-8">
+          {step === 1 && (
+            <div>
+              <header>
+                <h1 className="text-xl font-bold leading-tight tracking-tight text-text">
+                  {t('onboarding.stage1Title')}
+                </h1>
+                <p className="mt-1.5 text-sm leading-relaxed text-text-muted">
+                  {t('onboarding.stage1Desc')}
+                </p>
+              </header>
 
-          {/* Step Card Container */}
-          <div className={`p-6 sm:p-8 rounded-2xl bg-card border border-border shadow-md space-y-6`}>
-            {/* Step 1: Languages */}
-            {step === 1 && (
-              <div className="space-y-5">
-                <div>
-                  <h2 className="text-lg sm:text-xl font-bold text-text mb-1">
-                    {t('onboarding.step1Title')}
+              <section className="mt-6">
+                <div className="mb-3 flex items-center justify-between gap-2">
+                  <h2 className="text-sm font-semibold text-text">
+                    {t('onboarding.languagesSection')}
                   </h2>
-                  <p className="text-xs sm:text-sm text-text-muted">
-                    {t('onboarding.step1Desc')}
-                  </p>
+                  <span className="text-xs tabular-nums text-text-muted">
+                    {formatSelectedCount(languages.length)}
+                  </span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                <div className="grid grid-cols-2 gap-2.5 md:grid-cols-3">
                   {AVAILABLE_LANGUAGES.map((lang) => {
                     const isSelected = languages.includes(lang.code)
                     return (
@@ -234,43 +387,41 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                         key={lang.code}
                         type="button"
                         onClick={() => toggleLanguage(lang.code)}
-                        className={`flex items-center justify-between p-4 rounded-xl border text-sm transition-all duration-200 ${
+                        aria-pressed={isSelected}
+                        className={`group flex items-center justify-between gap-2.5 rounded-xl border px-3.5 py-2.5 text-left transition-colors ${FOCUS_RING_CLASS} ${
                           isSelected
-                            ? 'bg-card border-text/60 ring-1 ring-text/20 text-text shadow-xs font-semibold'
-                            : 'bg-sidebar border-border text-text-muted hover:text-text hover:border-border/80'
+                            ? 'border-accent/50 bg-accent/10 text-text'
+                            : 'border-border/70 bg-card/60 text-text-muted hover:border-border hover:bg-card hover:text-text'
                         }`}
                       >
-                        <span className="flex items-center gap-3">
-                          <span className="text-xl">{lang.flag}</span>
-                          <span>{t(lang.labelKey)}</span>
+                        <span className="flex min-w-0 items-center gap-2.5">
+                          <LanguageFlag code={lang.code} />
+                          <span
+                            className={`truncate text-xs ${
+                              isSelected ? 'font-semibold text-text' : 'font-medium'
+                            }`}
+                          >
+                            {t(lang.labelKey)}
+                          </span>
                         </span>
-                        {isSelected && (
-                          <div className="w-6 h-6 rounded-full bg-text flex items-center justify-center text-bg">
-                            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
-                              <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                            </svg>
-                          </div>
-                        )}
+                        {renderCheckCircle(isSelected)}
                       </button>
                     )
                   })}
                 </div>
-              </div>
-            )}
+              </section>
 
-            {/* Step 2: Interests */}
-            {step === 2 && (
-              <div className="space-y-5">
-                <div>
-                  <h2 className="text-lg sm:text-xl font-bold text-text mb-1">
-                    {t('onboarding.step2Title')}
+              <section className="mt-6 border-t border-border/60 pt-6">
+                <div className="mb-3 flex items-center justify-between gap-2">
+                  <h2 className="text-sm font-semibold text-text">
+                    {t('onboarding.topicsSection')}
                   </h2>
-                  <p className="text-xs sm:text-sm text-text-muted">
-                    {t('onboarding.step2Desc')}
-                  </p>
+                  <span className="text-xs tabular-nums text-text-muted">
+                    {formatSelectedCount(visibleInterestCount)}
+                  </span>
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-2">
+                <div className="flex flex-wrap gap-2">
                   {CANONICAL_TOPICS.map((topic) => {
                     const isSelected = interests.includes(topic.id)
                     return (
@@ -278,34 +429,188 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                         key={topic.id}
                         type="button"
                         onClick={() => toggleInterest(topic.id)}
-                        className={`flex items-center gap-3 p-4 rounded-xl border text-left transition-all duration-200 text-sm ${
+                        aria-pressed={isSelected}
+                        className={`inline-flex items-center gap-2 rounded-full border px-3.5 py-2 text-xs transition-colors ${FOCUS_RING_CLASS} ${
                           isSelected
-                            ? 'bg-card border-text/60 ring-1 ring-text/20 text-text shadow-xs font-semibold'
-                            : 'bg-sidebar border-border text-text-muted hover:text-text hover:border-border/80'
+                            ? 'border-accent/50 bg-accent/10 font-semibold text-text'
+                            : 'border-border/70 bg-card/60 font-medium text-text-muted hover:border-border hover:bg-card hover:text-text'
                         }`}
                       >
-                        <span className="text-xl">{topic.icon}</span>
-                        <span className="truncate">{t(topic.labelKey)}</span>
+                        <span className={isSelected ? 'text-accent' : 'text-text-muted'}>
+                          <TopicIcon topic={topic.id} />
+                        </span>
+                        <span>{t(topic.labelKey)}</span>
+                        {isSelected && <CheckIcon className="h-3 w-3 text-accent" />}
                       </button>
                     )
                   })}
                 </div>
-              </div>
-            )}
+              </section>
+            </div>
+          )}
 
-            {/* Step 3: News Types & Highlights */}
-            {step === 3 && (
-              <div className="space-y-5">
-                <div>
-                  <h2 className="text-lg sm:text-xl font-bold text-text mb-1">
-                    {t('onboarding.step3Title')}
-                  </h2>
-                  <p className="text-xs sm:text-sm text-text-muted">
-                    {t('onboarding.step3Desc')}
-                  </p>
+          {step === 2 && (
+            <div>
+              <header>
+                <h1 className="text-xl font-bold leading-tight tracking-tight text-text">
+                  {t('onboarding.step4Title')}
+                </h1>
+                <p className="mt-1.5 text-sm leading-relaxed text-text-muted">
+                  {t('onboarding.step4Desc')}
+                </p>
+              </header>
+
+              <div className="mt-5 flex flex-col gap-2.5 sm:flex-row">
+                <div className="flex flex-1 gap-2">
+                  <input
+                    type="text"
+                    value={customUrl}
+                    onChange={(event) => setCustomUrl(event.target.value)}
+                    placeholder={t('onboarding.addSourcePlaceholder')}
+                    aria-label={t('onboarding.addSourcePlaceholder')}
+                    className="min-w-0 flex-1 rounded-lg border border-border/70 bg-input px-3 py-2 text-xs text-text placeholder:text-text-muted focus:border-accent focus:outline-none"
+                    onKeyDown={(event) => event.key === 'Enter' && handleAddCustomSource()}
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddCustomSource}
+                    disabled={isAddingCustom || !customUrl.trim()}
+                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-accent px-3.5 py-2 text-xs font-semibold text-bg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40 ${FOCUS_RING_CLASS}`}
+                  >
+                    <PlusIcon className="h-3.5 w-3.5" />
+                    <span>{isAddingCustom ? '...' : t('onboarding.addSourceBtn')}</span>
+                  </button>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                <div className="relative flex-1 sm:max-w-xs">
+                  <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-text-muted">
+                    <SearchIcon className="h-3.5 w-3.5" />
+                  </span>
+                  <input
+                    type="text"
+                    value={sourceFilter}
+                    onChange={(event) => setSourceFilter(event.target.value)}
+                    placeholder={t('onboarding.filterSources')}
+                    aria-label={t('onboarding.filterSources')}
+                    className="w-full rounded-lg border border-border/70 bg-input py-2 pl-9 pr-3 text-xs text-text placeholder:text-text-muted focus:border-accent focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {customMessage && (
+                <p
+                  className={`mt-2 text-xs ${
+                    customMessage.isError ? 'font-medium text-error' : 'text-success'
+                  }`}
+                >
+                  {customMessage.text}
+                </p>
+              )}
+
+              <div className="mt-5 space-y-5">
+                {languages.map((langCode) => {
+                  const langInfo = AVAILABLE_LANGUAGES.find((lang) => lang.code === langCode)
+                  const langSources = filteredSources.filter(
+                    (source) => source.language === langCode
+                  )
+                  if (langSources.length === 0) return null
+
+                  const langSourceIds = langSources.map((source) => source.id)
+                  const followedCount = langSources.filter((source) =>
+                    followedSources.includes(source.id)
+                  ).length
+                  const allSelected = followedCount === langSources.length
+
+                  return (
+                    <section key={langCode}>
+                      <div className="mb-2.5 flex items-center justify-between gap-3 border-b border-border/60 pb-2">
+                        <span className="flex items-center gap-2 text-xs font-semibold text-text">
+                          <LanguageFlag code={langCode} />
+                          <span>{langInfo ? t(langInfo.labelKey) : langCode}</span>
+                        </span>
+
+                        <div className="flex shrink-0 items-center gap-3">
+                          <span className="text-xs tabular-nums text-text-muted">
+                            {t('onboarding.sourcesSelected', {
+                              count: followedCount,
+                              total: langSources.length
+                            })}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleAllInGroup(langSourceIds)}
+                            className={`rounded-md text-xs font-medium text-accent transition-opacity hover:opacity-80 ${FOCUS_RING_CLASS}`}
+                          >
+                            {allSelected
+                              ? t('onboarding.deselectAll')
+                              : t('onboarding.selectAll')}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        {langSources.map(renderSourceRow)}
+                      </div>
+                    </section>
+                  )
+                })}
+
+                {extraCustomSources.length > 0 && (
+                  <section>
+                    <div className="mb-2.5 flex items-center justify-between gap-3 border-b border-border/60 pb-2">
+                      <span className="text-xs font-semibold text-text">
+                        {t('onboarding.customSourcesSection')}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleToggleAllInGroup(extraCustomSources.map((source) => source.id))
+                        }
+                        className={`rounded-md text-xs font-medium text-accent transition-opacity hover:opacity-80 ${FOCUS_RING_CLASS}`}
+                      >
+                        {extraCustomSources.every((source) => followedSources.includes(source.id))
+                          ? t('onboarding.deselectAll')
+                          : t('onboarding.selectAll')}
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {extraCustomSources.map(renderSourceRow)}
+                    </div>
+                  </section>
+                )}
+
+                {!hasVisibleLanguageSources && extraCustomSources.length === 0 && (
+                  <p className="py-6 text-center text-xs text-text-muted">
+                    {t('onboarding.noSourcesMatch')}
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+
+          {step === 3 && (
+            <div>
+              <header>
+                <h1 className="text-xl font-bold leading-tight tracking-tight text-text">
+                  {t('onboarding.stage3Title')}
+                </h1>
+                <p className="mt-1.5 text-sm leading-relaxed text-text-muted">
+                  {t('onboarding.stage3Desc')}
+                </p>
+              </header>
+
+              <section className="mt-6">
+                <div className="mb-3 flex items-center justify-between gap-2">
+                  <h2 className="text-sm font-semibold text-text">
+                    {t('onboarding.tickerSection')}
+                  </h2>
+                  <span className="text-xs tabular-nums text-text-muted">
+                    {formatSelectedCount(tickerTypes.length)}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                   {TICKER_NEWS_TYPES.map((typeOption) => {
                     const isSelected = tickerTypes.includes(typeOption.id)
                     return (
@@ -313,228 +618,139 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                         key={typeOption.id}
                         type="button"
                         onClick={() => toggleTickerType(typeOption.id)}
-                        className={`flex items-start gap-3.5 p-4 rounded-xl border text-left transition-all duration-200 select-none ${
+                        aria-pressed={isSelected}
+                        className={`group flex items-start gap-3 rounded-xl border p-3.5 text-left transition-colors ${FOCUS_RING_CLASS} ${
                           isSelected
-                            ? 'bg-card border-text/60 ring-1 ring-text/20 text-text shadow-xs'
-                            : 'bg-sidebar border-border text-text-muted hover:text-text hover:border-border/80'
+                            ? 'border-accent/50 bg-accent/10'
+                            : 'border-border/70 bg-card/60 hover:border-border hover:bg-card'
                         }`}
                       >
-                        <span className="text-2xl shrink-0 mt-0.5">{typeOption.icon}</span>
-                        <div className="flex-1 min-w-0 pr-1">
-                          <div className="text-sm font-bold text-text mb-1">
-                            {t(typeOption.labelKey)}
-                          </div>
-                          <div className="text-xs text-text-muted leading-relaxed line-clamp-2">
-                            {t(typeOption.descKey)}
-                          </div>
-                        </div>
-                        <div
-                          className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold shrink-0 transition-colors ${
+                        <span
+                          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors ${
                             isSelected
-                              ? 'bg-input text-text border border-border/80 font-medium'
-                              : 'bg-input text-text-muted border border-border/60'
+                              ? 'bg-accent/15 text-accent'
+                              : 'bg-sidebar text-text-muted group-hover:text-text'
                           }`}
                         >
-                          {isSelected ? (
-                            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
-                              <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                            </svg>
-                          ) : (
-                            '+'
-                          )}
-                        </div>
+                          <NewsTypeIcon typeId={typeOption.id} />
+                        </span>
+
+                        <span className="min-w-0 flex-1">
+                          <span
+                            className={`block text-xs font-semibold transition-colors ${
+                              isSelected ? 'text-text' : 'text-text-muted group-hover:text-text'
+                            }`}
+                          >
+                            {t(typeOption.labelKey)}
+                          </span>
+                          <span className="mt-1 block text-xs leading-relaxed text-text-muted">
+                            {t(typeOption.descKey)}
+                          </span>
+                        </span>
+
+                        <span className="mt-0.5 shrink-0">{renderCheckCircle(isSelected)}</span>
                       </button>
                     )
                   })}
                 </div>
-              </div>
-            )}
+              </section>
 
-            {/* Step 4: Sources */}
-            {step === 4 && (
-              <div className="space-y-6">
-                <div>
-                  <h2 className="text-lg sm:text-xl font-bold text-text mb-1">
-                    {t('onboarding.step4Title')}
+              <section className="mt-6 border-t border-border/60 pt-6">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-sm font-semibold text-text">
+                    {t('onboarding.mutedSection')}
                   </h2>
-                  <p className="text-xs sm:text-sm text-text-muted">
-                    {t('onboarding.step4Desc')}
-                  </p>
+                  <span className="text-xs text-text-muted">{t('onboarding.optional')}</span>
                 </div>
+                <p className="mt-1 text-xs leading-relaxed text-text-muted">
+                  {t('onboarding.step5Desc')}
+                </p>
 
-                {/* Add Custom Source */}
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={customUrl}
-                    onChange={(e) => setCustomUrl(e.target.value)}
-                    placeholder={t('onboarding.addSourcePlaceholder')}
-                    className={`flex-1 text-sm ${THEME_CLASSES.input}`}
-                    onKeyDown={(e) => e.key === 'Enter' && handleAddCustomSource()}
-                  />
-                  <button
-                    type="button"
-                    onClick={handleAddCustomSource}
-                    disabled={isAddingCustom || !customUrl.trim()}
-                    className="bg-input hover:bg-border/30 text-text border border-border font-medium px-4 py-2 rounded-lg text-xs transition-colors disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
-                  >
-                    {isAddingCustom ? '...' : t('onboarding.addSourceBtn')}
-                  </button>
-                </div>
-                {customMessage && (
-                  <p className={`text-xs ${customMessage.isError ? 'text-error font-semibold' : 'text-text-muted'}`}>
-                    {customMessage.text}
-                  </p>
-                )}
-
-                {/* Sources Grouped by Language */}
-                <div className="space-y-5 max-h-80 overflow-y-auto pr-1">
-                  {languages.map((langCode) => {
-                    const langInfo = AVAILABLE_LANGUAGES.find((l) => l.code === langCode)
-                    const langSources = curatedSources.filter((s) => s.language === langCode)
-                    if (langSources.length === 0) return null
-
-                    const followedCount = langSources.filter((s) => followedSources.includes(s.id)).length
-
-                    return (
-                      <div key={langCode} className="space-y-2.5">
-                        <div className="flex items-center justify-between font-bold text-text text-xs border-b border-border/60 pb-2">
-                          <span className="flex items-center gap-1.5">
-                            <span>{langInfo?.flag}</span>
-                            <span>{langInfo ? t(langInfo.labelKey) : langCode}</span>
-                          </span>
-                          <span className="text-text-muted text-[11px] font-normal">
-                            {t('onboarding.sourcesSelected', { count: followedCount, total: langSources.length })}
-                          </span>
-                        </div>
-
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                          {langSources.map((source) => {
-                            const isFollowed = followedSources.includes(source.id)
-                            return (
-                              <div
-                                key={source.id}
-                                onClick={() => toggleFollowSource(source.id)}
-                                className={`cursor-pointer flex items-center justify-between p-3 rounded-xl border transition-all select-none ${
-                                  isFollowed
-                                    ? 'bg-card border-border shadow-xs'
-                                    : 'bg-sidebar border-border text-text-muted hover:text-text'
-                                }`}
-                              >
-                                <div className="min-w-0 flex-1 pr-2">
-                                  <div className="text-xs truncate">{source.title}</div>
-                                  <div className="text-[10px] text-text-muted truncate">{source.homepage?.replace(/^https?:\/\//, '')}</div>
-                                </div>
-                                <div className={`w-5 h-5 rounded-full flex items-center justify-center text-xs font-bold shrink-0 transition-colors ${
-                                  isFollowed
-                                    ? 'bg-input text-text border border-border/80'
-                                    : 'bg-input/60 text-text-muted border border-border/40'
-                                }`}>
-                                  {isFollowed ? '✓' : '+'}
-                                </div>
-                              </div>
-                            )
-                          })}
-                        </div>
-                      </div>
-                    )
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* Step 5: Muted Keywords */}
-            {step === 5 && (
-              <div className="space-y-5">
-                <div>
-                  <h2 className="text-lg sm:text-xl font-bold text-text mb-1">
-                    {t('onboarding.step5Title')}
-                  </h2>
-                  <p className="text-xs sm:text-sm text-text-muted">
-                    {t('onboarding.step5Desc')}
-                  </p>
-                </div>
-
-                <div className="flex gap-2">
+                <div className="mt-3 flex gap-2">
                   <input
                     type="text"
                     value={newKeyword}
-                    onChange={(e) => setNewKeyword(e.target.value)}
+                    onChange={(event) => setNewKeyword(event.target.value)}
                     placeholder={t('onboarding.mutedPlaceholder')}
-                    className={`flex-1 text-sm ${THEME_CLASSES.input}`}
-                    onKeyDown={(e) => e.key === 'Enter' && handleAddKeyword()}
+                    aria-label={t('onboarding.mutedPlaceholder')}
+                    className="min-w-0 flex-1 rounded-lg border border-border/70 bg-input px-3 py-2 text-xs text-text placeholder:text-text-muted focus:border-accent focus:outline-none"
+                    onKeyDown={(event) => event.key === 'Enter' && handleAddKeyword()}
                   />
                   <button
                     type="button"
                     onClick={handleAddKeyword}
                     disabled={!newKeyword.trim()}
-                    className="bg-input hover:bg-border/30 text-text border border-border font-medium px-4 py-2 rounded-lg text-xs transition-colors disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-accent px-3.5 py-2 text-xs font-semibold text-bg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40 ${FOCUS_RING_CLASS}`}
                   >
-                    {t('onboarding.addSourceBtn')}
+                    <PlusIcon className="h-3.5 w-3.5" />
+                    <span>{t('onboarding.addSourceBtn')}</span>
                   </button>
                 </div>
 
-                <div className="flex flex-wrap gap-2 pt-2">
+                <div className="mt-3">
                   {mutedKeywords.length === 0 ? (
-                    <p className="text-text-muted italic text-xs">
-                      {t('onboarding.emptyMuted')}
-                    </p>
+                    <p className="text-xs text-text-muted">{t('onboarding.emptyMuted')}</p>
                   ) : (
-                    mutedKeywords.map((kw) => (
-                      <span
-                        key={kw}
-                        className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-sidebar text-text border border-border text-xs font-medium"
-                      >
-                        <span>{kw}</span>
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveKeyword(kw)}
-                          className="text-text-muted hover:text-error font-bold text-sm leading-none"
+                    <div className="flex flex-wrap gap-2">
+                      {mutedKeywords.map((kw) => (
+                        <span
+                          key={kw}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-card/60 px-3 py-1 text-xs font-medium text-text"
                         >
-                          ✕
-                        </button>
-                      </span>
-                    ))
+                          <span>{kw}</span>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveKeyword(kw)}
+                            title={t('onboarding.removeKeyword')}
+                            aria-label={`${t('onboarding.removeKeyword')}: ${kw}`}
+                            className={`flex items-center justify-center rounded-full text-text-muted transition-colors hover:text-error ${FOCUS_RING_CLASS}`}
+                          >
+                            <CloseIcon className="h-3 w-3" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
                   )}
                 </div>
-              </div>
-            )}
-          </div>
+              </section>
+            </div>
+          )}
         </div>
+      </main>
 
-        {/* Bottom Actions */}
-        <div className="pt-6 pb-4 flex items-center justify-between border-t border-border mt-8 shrink-0">
+      <footer className="shrink-0 border-t border-border/60 bg-bg">
+        <div className="mx-auto flex w-full max-w-2xl items-center justify-between gap-4 px-6 py-4">
           {step > 1 ? (
             <button
               type="button"
-              onClick={() => setStep(step - 1)}
-              className={THEME_CLASSES.buttonSecondary}
+              onClick={() => setStep((step - 1) as 1 | 2)}
+              className={`rounded-lg px-3 py-2 text-sm font-medium text-text-muted transition-colors hover:bg-input/50 hover:text-text ${FOCUS_RING_CLASS}`}
             >
-              ← {t('onboarding.back')}
+              {t('onboarding.back')}
             </button>
           ) : (
-            <div />
+            <p className="text-xs text-text-muted">{t('onboarding.changeLater')}</p>
           )}
 
-          {step < 5 ? (
+          {step < STAGES.length ? (
             <button
               type="button"
-              onClick={() => setStep(step + 1)}
-              className="bg-text text-bg px-6 py-2.5 rounded-lg text-sm font-semibold transition-opacity hover:opacity-90 shadow-xs"
+              onClick={() => setStep((step + 1) as 2 | 3)}
+              className={`shrink-0 rounded-xl bg-accent px-5 py-2.5 text-sm font-semibold text-bg transition-all hover:opacity-90 active:scale-95 ${FOCUS_RING_CLASS}`}
             >
-              {t('onboarding.next')} →
+              {t('onboarding.next')}
             </button>
           ) : (
             <button
               type="button"
               onClick={() => handleFinish(false)}
-              className="bg-text text-bg px-6 py-2.5 rounded-lg text-sm font-semibold transition-opacity hover:opacity-90 shadow-md"
+              className={`shrink-0 rounded-xl bg-accent px-5 py-2.5 text-sm font-semibold text-bg transition-all hover:opacity-90 active:scale-95 ${FOCUS_RING_CLASS}`}
             >
-              {t('onboarding.finish')} ✨
+              {t('onboarding.finish')}
             </button>
           )}
         </div>
-      </main>
+      </footer>
     </div>
   )
 }

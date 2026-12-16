@@ -6,6 +6,7 @@ import type { ArticleFeedback, NewsArticle } from '../services/types'
 import { useExtensionLocale, formatRelativeTime } from '../services/i18n'
 import sdk from 'momai:sdk'
 import { isImageCached, markImageCached } from '../services/image-cache'
+import { getProxiedImageUrl } from '../services/image-proxy-url'
 
 interface NewsListItemProps {
   article: NewsArticle
@@ -29,13 +30,16 @@ export const NewsListItem: React.FC<NewsListItemProps> = ({
   const { t, locale } = useExtensionLocale()
   const [copied, setCopied] = useState(false)
   const [imageError, setImageError] = useState(false)
-  const [imageLoaded, setImageLoaded] = useState(() => isImageCached(article.image))
+  const displayImageUrl = getProxiedImageUrl(article.image)
+  const [imageLoaded, setImageLoaded] = useState(() => isImageCached(displayImageUrl))
 
   useEffect(() => {
     setImageError(false)
-    if (isImageCached(article.image)) {
+    if (isImageCached(displayImageUrl)) {
       setImageLoaded(true)
     }
+    // displayImageUrl derives from article.image, so the raw URL stays the dependency.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [article.id, article.image])
 
   const handleCopy = (event: React.MouseEvent) => {
@@ -146,14 +150,14 @@ export const NewsListItem: React.FC<NewsListItemProps> = ({
         </div>
       </div>
 
-      {article.image && !imageError && (
+      {displayImageUrl && !imageError && (
         <div className="w-40 h-28 shrink-0 overflow-hidden rounded-xl bg-sidebar relative shadow-xs transition-shadow duration-300 group-hover:shadow-md">
           <img
-            src={article.image}
+            src={displayImageUrl}
             alt={article.title}
             onError={() => setImageError(true)}
             onLoad={() => {
-              markImageCached(article.image)
+              markImageCached(displayImageUrl)
               setImageLoaded(true)
             }}
             className={`w-full h-full object-cover transition-all duration-500 ease-out group-hover:scale-105 group-hover:brightness-[1.02] ${

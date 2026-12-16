@@ -208,6 +208,7 @@
   "tools": [
     {
       "name": "get_feed",
+      "permission": "allow",
       "label": "Obter Feed de Notícias",
       "description": "Retorna o feed personalizado ou filtrado por tópico/idioma com base nos interesses do usuário.",
       "parameters": {
@@ -254,6 +255,7 @@
     },
     {
       "name": "search_news",
+      "permission": "allow",
       "label": "Pesquisar Notícias",
       "description": "Pesquisa artigos de notícias no catálogo e índice local por palavra-chave ou termo.",
       "parameters": {
@@ -279,6 +281,7 @@
     },
     {
       "name": "get_briefing",
+      "permission": "allow",
       "label": "Obter Resumo/Briefing Diário",
       "description": "Retorna um resumo das principais notícias do dia agrupadas por tópicos de interesse.",
       "parameters": {
@@ -293,6 +296,7 @@
     },
     {
       "name": "list_sources",
+      "permission": "allow",
       "label": "Listar Fontes de Notícias",
       "description": "Lista todas as fontes de notícias disponíveis no catálogo e fontes personalizadas do usuário.",
       "parameters": {
@@ -307,6 +311,7 @@
     },
     {
       "name": "add_custom_source",
+      "permission": "allow",
       "label": "Adicionar Fonte Personalizada",
       "description": "Adiciona uma nova fonte de notícias a partir de URL do site ou feed RSS.",
       "parameters": {
@@ -332,6 +337,7 @@
     },
     {
       "name": "save_article",
+      "permission": "allow",
       "label": "Salvar Artigo para Depois",
       "description": "Salva uma notícia na lista de artigos salvos do usuário.",
       "parameters": {
@@ -349,6 +355,7 @@
     },
     {
       "name": "remove_saved_article",
+      "permission": "allow",
       "label": "Remover Artigo Salvo",
       "description": "Remove uma notícia da lista de salvos.",
       "parameters": {
@@ -366,12 +373,103 @@
     },
     {
       "name": "get_ticker_data",
+      "permission": "allow",
       "label": "Obter Dados da Faixa de Notícias e Cotações",
       "description": "Retorna cotações de mercado (dólar, euro, ibovespa) e manchetes urgentes ou pesquisas para a faixa ticker.",
       "parameters": {
         "type": "object",
         "properties": {}
       }
+    },
+    {
+      "name": "check_article_embed",
+      "description": "Internal UI command (check_article_embed).",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      },
+      "permission": "allow",
+      "uiOnly": true
+    },
+    {
+      "name": "discover_feed",
+      "description": "Internal UI command (discover_feed).",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      },
+      "permission": "allow",
+      "uiOnly": true
+    },
+    {
+      "name": "get_feed_feedback",
+      "description": "Internal UI command (get_feed_feedback).",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      },
+      "permission": "allow",
+      "uiOnly": true
+    },
+    {
+      "name": "get_profile",
+      "description": "Internal UI command (get_profile).",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      },
+      "permission": "allow",
+      "uiOnly": true
+    },
+    {
+      "name": "list_saved_articles",
+      "description": "Internal UI command (list_saved_articles).",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      },
+      "permission": "allow",
+      "uiOnly": true
+    },
+    {
+      "name": "record_interaction",
+      "description": "Internal UI command (record_interaction).",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      },
+      "permission": "allow",
+      "uiOnly": true
+    },
+    {
+      "name": "refresh_feeds",
+      "description": "Internal UI command (refresh_feeds).",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      },
+      "permission": "allow",
+      "uiOnly": true
+    },
+    {
+      "name": "set_article_feedback",
+      "description": "Internal UI command (set_article_feedback).",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      },
+      "permission": "allow",
+      "uiOnly": true
+    },
+    {
+      "name": "update_profile",
+      "description": "Internal UI command (update_profile).",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      },
+      "permission": "allow",
+      "uiOnly": true
     }
   ],
   "routes": [

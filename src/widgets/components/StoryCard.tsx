@@ -1,5 +1,6 @@
 import { useEffect, useState, type JSX } from 'react'
 import { formatRelativeTime, useExtensionLocale } from '../../services/i18n'
+import { getProxiedImageUrl } from '../../services/image-proxy-url'
 import type { HeadlineRow } from '../services/headlineItems'
 import type { StoryLayoutMode } from '../services/storyLayout'
 
@@ -24,7 +25,7 @@ export default function StoryCard({ story, mode, thumbWidth, onClick }: Props): 
     setBrokenImageId(null)
   }, [story.id])
 
-  const photo = story.image && brokenImageId !== story.id ? story.image : null
+  const photo = story.image && brokenImageId !== story.id ? getProxiedImageUrl(story.image) ?? null : null
   const relativeTime = story.publishedAt ? formatRelativeTime(story.publishedAt, t) : ''
 
   const text = (

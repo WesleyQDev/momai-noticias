@@ -7,15 +7,16 @@ export interface LanguageOption {
   code: string
   labelKey: string
   flag: string
+  badge: string
 }
 
 export const AVAILABLE_LANGUAGES: LanguageOption[] = [
-  { code: 'pt-BR', labelKey: 'languages.ptBR', flag: '🇧🇷' },
-  { code: 'en-US', labelKey: 'languages.enUS', flag: '🇺🇸' },
-  { code: 'es', labelKey: 'languages.es', flag: '🇪🇸' },
-  { code: 'fr', labelKey: 'languages.fr', flag: '🇫🇷' },
-  { code: 'de', labelKey: 'languages.de', flag: '🇩🇪' },
-  { code: 'it', labelKey: 'languages.it', flag: '🇮🇹' }
+  { code: 'pt-BR', labelKey: 'languages.ptBR', flag: '🇧🇷', badge: 'BR' },
+  { code: 'en-US', labelKey: 'languages.enUS', flag: '🇺🇸', badge: 'US' },
+  { code: 'es', labelKey: 'languages.es', flag: '🇪🇸', badge: 'ES' },
+  { code: 'fr', labelKey: 'languages.fr', flag: '🇫🇷', badge: 'FR' },
+  { code: 'de', labelKey: 'languages.de', flag: '🇩🇪', badge: 'DE' },
+  { code: 'it', labelKey: 'languages.it', flag: '🇮🇹', badge: 'IT' }
 ]
 
 export interface TopicOption {

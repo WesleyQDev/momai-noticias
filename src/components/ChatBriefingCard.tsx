@@ -1,13 +1,15 @@
 // src/components/ChatBriefingCard.tsx
-import React from 'react'
+import React, { useState } from 'react'
 import type { BriefingResponse } from '../services/types'
 import { useExtensionLocale, formatRelativeTime } from '../services/i18n'
 import { navigateTo } from '../registry-bridge'
 import { THEME_CLASSES } from '../services/theme'
+import { getProxiedImageUrl } from '../services/image-proxy-url'
 
 export const ChatBriefingCard: React.FC<{ data?: BriefingResponse }> = ({ data }) => {
   const { t } = useExtensionLocale()
   const briefing = data?.briefing || []
+  const [brokenImageKeys, setBrokenImageKeys] = useState<ReadonlySet<string>>(() => new Set())
 
   if (briefing.length === 0) {
     return (
@@ -38,8 +40,11 @@ export const ChatBriefingCard: React.FC<{ data?: BriefingResponse }> = ({ data }
               <span>•</span> {section.topicLabel}
             </h4>
             <div className="space-y-1 pl-2">
-              {section.articles.map((art, artIndex) => (
-                artIndex === 0 && art.image ? (
+              {section.articles.map((art, artIndex) => {
+                const imageUrl = getProxiedImageUrl(art.image)
+                const imageKey = art.id || art.url
+                const showPhoto = artIndex === 0 && Boolean(imageUrl) && !brokenImageKeys.has(imageKey)
+                return showPhoto ? (
                   <a
                     key={art.id || art.url}
                     href={art.url}
@@ -49,9 +54,16 @@ export const ChatBriefingCard: React.FC<{ data?: BriefingResponse }> = ({ data }
                   >
                     <div className="overflow-hidden">
                       <img
-                        src={art.image}
+                        src={imageUrl}
                         alt=""
                         loading="lazy"
+                        onError={() =>
+                          setBrokenImageKeys((prev) => {
+                            const next = new Set(prev)
+                            next.add(imageKey)
+                            return next
+                          })
+                        }
                         className="w-full h-28 object-cover bg-input transition-transform duration-300 ease-out group-hover:scale-105"
                         referrerPolicy="no-referrer"
                       />
@@ -81,7 +93,7 @@ export const ChatBriefingCard: React.FC<{ data?: BriefingResponse }> = ({ data }
                   </div>
                 </a>
                 )
-              ))}
+              })}
             </div>
           </div>
         ))}

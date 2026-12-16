@@ -1,15 +1,17 @@
 // src/components/ChatNewsCard.tsx
-import React from 'react'
+import React, { useState } from 'react'
 import type { NewsArticle } from '../services/types'
 import { useExtensionLocale, formatRelativeTime } from '../services/i18n'
 import { navigateTo } from '../registry-bridge'
 import { THEME_CLASSES } from '../services/theme'
+import { getProxiedImageUrl } from '../services/image-proxy-url'
 import sdk from 'momai:sdk'
 
 export const ChatNewsCard: React.FC<{ data?: { articles?: NewsArticle[]; query?: string; total?: number } }> = ({ data }) => {
   const { t } = useExtensionLocale()
   const articles = data?.articles || []
   const query = data?.query
+  const [brokenImageKeys, setBrokenImageKeys] = useState<ReadonlySet<string>>(() => new Set())
 
   if (articles.length === 0) {
     return (
@@ -31,7 +33,11 @@ export const ChatNewsCard: React.FC<{ data?: { articles?: NewsArticle[]; query?:
       </div>
 
       <div className="flex flex-col gap-2.5">
-        {articles.slice(0, 4).map((art) => (
+        {articles.slice(0, 4).map((art) => {
+          const imageUrl = getProxiedImageUrl(art.image)
+          const imageKey = art.id || art.url
+          const showImage = Boolean(imageUrl) && !brokenImageKeys.has(imageKey)
+          return (
           <a
             key={art.id || art.url}
             href={art.url}
@@ -39,11 +45,18 @@ export const ChatNewsCard: React.FC<{ data?: { articles?: NewsArticle[]; query?:
             rel="noopener noreferrer"
             className="group flex items-start gap-2.5 p-2 rounded-lg bg-sidebar hover:bg-input transition-colors"
           >
-            {art.image && (
+            {showImage && (
               <div className="w-14 h-14 rounded-md overflow-hidden shrink-0 bg-input shadow-xs">
                 <img
-                  src={art.image}
+                  src={imageUrl}
                   alt=""
+                  onError={() =>
+                    setBrokenImageKeys((prev) => {
+                      const next = new Set(prev)
+                      next.add(imageKey)
+                      return next
+                    })
+                  }
                   className="w-full h-full object-cover transition-transform duration-300 ease-out group-hover:scale-105"
                   loading="lazy"
                   referrerPolicy="no-referrer"
@@ -80,7 +93,8 @@ export const ChatNewsCard: React.FC<{ data?: { articles?: NewsArticle[]; query?:
               </svg>
             </button>
           </a>
-        ))}
+          )
+        })}
       </div>
 
       <button
