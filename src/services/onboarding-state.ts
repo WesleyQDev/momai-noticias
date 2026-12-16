@@ -1,9 +1,21 @@
 // src/services/onboarding-state.ts
 // Pure state and formatting helpers for the MomAI Notícias onboarding flow.
 import type { CanonicalTopic, FeedSource, UserProfile } from './types.ts'
-import { AVAILABLE_LANGUAGES, CANONICAL_TOPICS } from './onboarding-options.ts'
+import { AVAILABLE_LANGUAGES, CANONICAL_TOPICS, DEFAULT_TICKER_TYPES } from './onboarding-options.ts'
 
 const VISIBLE_TOPIC_IDS = new Set<CanonicalTopic>(CANONICAL_TOPICS.map((topic) => topic.id))
+
+export type TranslateFn = (key: string, params?: Record<string, unknown>) => string
+
+export interface PreferencesDraft {
+  languages: string[]
+  interests: CanonicalTopic[]
+  tickerTypes: string[]
+  followedSources: string[]
+  blockedSources: string[]
+  mutedKeywords: string[]
+  addedCustomSources: FeedSource[]
+}
 
 /**
  * Resolves initial language codes from an existing profile or falls back to the
@@ -39,6 +51,55 @@ export function resolveInitialInterests(
     return [...profileInterests]
   }
   return CANONICAL_TOPICS.map((topic) => topic.id)
+}
+
+/**
+ * Resolves initial ticker news types from a profile, falling back to the
+ * default set of all ticker types when none are stored.
+ */
+export function resolveInitialTickerTypes(
+  profileTickerTypes: string[] | undefined
+): string[] {
+  if (Array.isArray(profileTickerTypes) && profileTickerTypes.length > 0) {
+    return [...profileTickerTypes]
+  }
+  return [...DEFAULT_TICKER_TYPES]
+}
+
+/**
+ * Builds the complete initial preferences draft shared by onboarding and
+ * settings so both screens start from the same guarded state.
+ */
+export function createPreferencesDraft({
+  profile,
+  curatedSources,
+  locale
+}: {
+  profile: UserProfile
+  curatedSources: FeedSource[]
+  locale: string
+}): PreferencesDraft {
+  const languages = resolveInitialLanguages(profile.languages, locale)
+  const interests = resolveInitialInterests(profile.interests)
+  const tickerTypes = resolveInitialTickerTypes(profile.tickerTypes)
+
+  const hasFollowedSources =
+    Array.isArray(profile.followedSources) && profile.followedSources.length > 0
+  const followedSources = hasFollowedSources
+    ? [...profile.followedSources]
+    : curatedSources
+        .filter((source) => languages.includes(source.language))
+        .map((source) => source.id)
+
+  return {
+    languages,
+    interests,
+    tickerTypes,
+    followedSources,
+    blockedSources: Array.isArray(profile.blockedSources) ? [...profile.blockedSources] : [],
+    mutedKeywords: Array.isArray(profile.mutedKeywords) ? [...profile.mutedKeywords] : [],
+    addedCustomSources: []
+  }
 }
 
 /**
@@ -132,6 +193,67 @@ export function toggleAllSourcesForLanguage(
   }
 
   return Array.from(new Set([...followedSources, ...langSourceIds]))
+}
+
+/**
+ * Merges curated, existing custom and newly added sources, dropping entries
+ * without an id and deduplicating by id while preserving first occurrence.
+ */
+export function mergeAvailableSources(
+  curatedSources: FeedSource[],
+  customSources: FeedSource[] | undefined,
+  addedSources: FeedSource[]
+): FeedSource[] {
+  const combined = [...curatedSources, ...(customSources || []), ...addedSources]
+  const seen = new Set<string>()
+  const unique: FeedSource[] = []
+  for (const source of combined) {
+    if (source && source.id && !seen.has(source.id)) {
+      seen.add(source.id)
+      unique.push(source)
+    }
+  }
+  return unique
+}
+
+/**
+ * Appends a normalized muted keyword when it is non-empty and not already
+ * present, returning the original array when nothing changes.
+ */
+export function appendUniqueMutedKeyword(keywords: string[], value: string): string[] {
+  const normalized = value.trim().toLowerCase()
+  if (!normalized || keywords.includes(normalized)) return keywords
+  return [...keywords, normalized]
+}
+
+/**
+ * Removes a muted keyword from the list.
+ */
+export function removeMutedKeyword(keywords: string[], keyword: string): string[] {
+  return keywords.filter((item) => item !== keyword)
+}
+
+/**
+ * Formats the localized singular/plural selection counter.
+ */
+export function formatSelectionCount(count: number, t: TranslateFn): string {
+  return count === 1 ? t('onboarding.selectedCountOne') : t('onboarding.selectedCount', { count })
+}
+
+/**
+ * Builds the partial profile update owned by the settings screen. Fields not
+ * edited by the screen (and removed dead fields like retentionDays) are
+ * intentionally omitted so the server can safely merge the update.
+ */
+export function buildSettingsProfileUpdates(draft: PreferencesDraft): Partial<UserProfile> {
+  return {
+    languages: [...draft.languages],
+    interests: [...draft.interests],
+    followedSources: [...draft.followedSources],
+    blockedSources: [...draft.blockedSources],
+    mutedKeywords: [...draft.mutedKeywords],
+    tickerTypes: [...draft.tickerTypes]
+  }
 }
 
 /**
