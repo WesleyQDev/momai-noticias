@@ -161,10 +161,14 @@ describe('market-ticker service', () => {
     expect(feed[2].labelKey).toBe('app.ticker.quotes.ibovespa')
   })
 
-  it('fetches market quotes with graceful fallback when network fails or is disabled', async () => {
-    // In test environment, fetch is mocked or fails
+  it('fetches market quotes with graceful fallback when network fails', async () => {
+    const failingFetch = vi.fn().mockRejectedValue(new Error('offline'))
+    vi.stubGlobal('fetch', failingFetch)
+
     const quotes = await fetchMarketQuotes(100)
-    expect(Array.isArray(quotes)).toBe(true)
+
+    expect(quotes).toEqual([])
+    expect(failingFetch).toHaveBeenCalledTimes(2)
   })
 
   it('parses AwesomeAPI JSON payload correctly when fetch returns data', async () => {
