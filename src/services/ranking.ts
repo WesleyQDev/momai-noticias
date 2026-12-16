@@ -19,7 +19,16 @@ export const RECENCY_FLOOR = 0.02
 export const SEEN_MULTIPLIER = 0.35
 
 export function calculateRecencyScore(publishedAt: number, now = Date.now()): number {
-  const ageMs = Math.max(0, now - publishedAt)
+  const safeNow = Number.isFinite(now) ? now : Date.now()
+  // Missing/invalid dates have no freshness: they sit at the recency floor
+  // instead of being treated as "now" forever.
+  if (typeof publishedAt !== 'number' || !Number.isFinite(publishedAt) || publishedAt <= 0) {
+    return RECENCY_FLOOR
+  }
+  // Clamp future dates to now so a skewed/future timestamp can never produce a
+  // negative age with unbounded freshness.
+  const clampedPublishedAt = Math.min(publishedAt, safeNow)
+  const ageMs = Math.max(0, safeNow - clampedPublishedAt)
   // Exponential decay: e^(-lambda * t) where lambda = ln(2) / halfLife
   const decayFactor = Math.pow(0.5, ageMs / HALF_LIFE_MS)
 
@@ -59,29 +68,83 @@ export function decayAffinities(
   const decayed: Record<string, number> = {}
   for (const [key, value] of Object.entries(source)) {
     const next = Number(value) * factor
-    if (Number.isFinite(next) && next > 0.01) decayed[key] = Math.round(next * 1000) / 1000
+    // Keep both positive and negative affinities: dislikes must survive decay
+    // just like likes, otherwise they vanish on the next interaction.
+    if (Number.isFinite(next) && Math.abs(next) > 0.01) {
+      decayed[key] = Math.round(next * 1000) / 1000
+    }
   }
   return decayed
+}
+
+interface RankingContext {
+  mutedKeywords: string[]
+  interests: Set<string>
+  blockedSources: Set<string>
+  followedSources: Set<string>
+  languages: Set<string>
+}
+
+function normalizeMatchText(text: string): string {
+  return String(text || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function toStringSet(values: unknown): Set<string> {
+  if (!Array.isArray(values)) return new Set()
+  const set = new Set<string>()
+  for (const value of values) {
+    if (typeof value === 'string' && value) set.add(value)
+  }
+  return set
+}
+
+function createRankingContext(profile: UserProfile): RankingContext {
+  const mutedKeywords: string[] = []
+  if (Array.isArray(profile.mutedKeywords)) {
+    const seen = new Set<string>()
+    for (const keyword of profile.mutedKeywords) {
+      if (typeof keyword !== 'string') continue
+      const normalized = normalizeMatchText(keyword)
+      // Empty/whitespace-only keywords must be ignored: text.includes('') would
+      // otherwise filter out the entire feed.
+      if (!normalized || seen.has(normalized)) continue
+      seen.add(normalized)
+      mutedKeywords.push(normalized)
+    }
+  }
+  return {
+    mutedKeywords,
+    interests: toStringSet(profile.interests),
+    blockedSources: toStringSet(profile.blockedSources),
+    followedSources: toStringSet(profile.followedSources),
+    languages: toStringSet(profile.languages)
+  }
 }
 
 export function calculateArticleScore(
   article: NewsArticle,
   profile: UserProfile,
   seenIds: Set<string> = new Set(),
-  now = Date.now()
+  now = Date.now(),
+  context: RankingContext = createRankingContext(profile)
 ): number {
-  // 1. Muted check: if title/summary contains muted keywords, penalize heavily or filter
-  if (profile.mutedKeywords && profile.mutedKeywords.length > 0) {
-    const text = `${article.title} ${article.summary}`.toLowerCase()
-    for (const kw of profile.mutedKeywords) {
-      if (kw && text.includes(kw.toLowerCase().trim())) {
+  // 1. Muted check: normalized (NFD) substring match across title/summary.
+  if (context.mutedKeywords.length > 0 && context.mutedKeywords.some((kw) => kw.length > 0)) {
+    const text = normalizeMatchText(`${article.title || ''} ${article.summary || ''}`)
+    for (const kw of context.mutedKeywords) {
+      if (text.includes(kw)) {
         return 0 // filtered out
       }
     }
   }
 
   // 2. Blocked source check
-  if (profile.blockedSources && profile.blockedSources.includes(article.sourceId)) {
+  if (context.blockedSources.has(article.sourceId)) {
     return 0
   }
 
@@ -90,9 +153,8 @@ export function calculateArticleScore(
   const recency = Math.max(RECENCY_FLOOR, calculateRecencyScore(article.publishedAt, now))
 
   // 4. Interests + learned topic affinity (dislikes discount the topic)
-  const interests = new Set(profile.interests || [])
   const topics = article.canonicalTopics || []
-  const matchedInterests = topics.filter((topic) => interests.has(topic)).length
+  const matchedInterests = topics.filter((topic) => context.interests.has(topic)).length
   const learnedTopic = topics.reduce(
     (best, topic) => Math.max(best, normalizeAffinity(profile.affinityByTopic?.[topic])),
     0
@@ -105,14 +167,14 @@ export function calculateArticleScore(
     (1 + 0.5 * matchedInterests + 1.5 * learnedTopic) * (1 - 0.6 * dislikedTopic)
 
   // 5. Followed source + learned source affinity (dislikes discount the source)
-  const isFollowed = Boolean(profile.followedSources && profile.followedSources.includes(article.sourceId))
+  const isFollowed = context.followedSources.has(article.sourceId)
   const learnedSource = normalizeAffinity(profile.affinityBySource?.[article.sourceId])
   const dislikedSource = affinityPenalty(profile.affinityBySource?.[article.sourceId])
   const sourceScore =
     ((isFollowed ? 1.6 : 1) + 1.2 * learnedSource) * (1 - 0.6 * dislikedSource)
 
   // 6. Language affinity
-  const isPreferredLanguage = Boolean(profile.languages && profile.languages.includes(article.language))
+  const isPreferredLanguage = context.languages.has(article.language)
   const languageMultiplier = isPreferredLanguage || isFollowed ? 1.0 : 0.4
 
   // 7. Title terms: the specific subjects the user reacted to ("inteligência
@@ -134,74 +196,165 @@ export function calculateArticleScore(
   return isSeen ? baseScore * SEEN_MULTIPLIER : baseScore
 }
 
+function normalizeTitleForDedupe(title: string): string {
+  return String(title || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 export function deduplicateArticles(articles: NewsArticle[]): NewsArticle[] {
-  const seenUrls = new Set<string>()
-  const seenTitlePrefixes = new Map<string, NewsArticle>()
+  const seenUrls = new Map<string, number>()
+  const seenTitles = new Map<string, number>()
   const result: NewsArticle[] = []
 
-  const normalizeTitle = (t: string) =>
-    t.toLowerCase()
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .replace(/[^a-z0-9]/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim()
-
   for (const article of articles) {
-    if (!article.url || seenUrls.has(article.url)) continue
+    if (!article.url) continue
 
-    const normTitle = normalizeTitle(article.title)
-    // Use a generous prefix (60 chars) to catch true duplicates from overlapping
-    // feeds (e.g. G1 geral + G1 tecnologia publishing the same article) while
-    // keeping distinct articles about the same topic from different sources.
-    const titleKey = normTitle.length > 15 ? normTitle.slice(0, 60) : normTitle
-    if (titleKey.length > 10) {
-      if (seenTitlePrefixes.has(titleKey)) {
-        // Keep the newer one or the one with image
-        const existing = seenTitlePrefixes.get(titleKey)!
-        if (!existing.image && article.image) {
-          const idx = result.indexOf(existing)
-          if (idx !== -1) result[idx] = article
-          seenTitlePrefixes.set(titleKey, article)
-        }
-        continue
+    const normTitle = normalizeTitleForDedupe(article.title)
+    // Full normalized title match: distinct long headlines that merely share a
+    // 60-character prefix must not collapse into a single item.
+    const titleKey = normTitle.length > 10 ? normTitle : ''
+    const existingIndex = seenUrls.get(article.url) ?? (titleKey ? seenTitles.get(titleKey) : undefined)
+
+    if (existingIndex !== undefined) {
+      const existing = result[existingIndex]
+      if (existing && !existing.image && article.image) {
+        result[existingIndex] = article
+        seenUrls.set(existing.url, existingIndex)
+        seenUrls.set(article.url, existingIndex)
+        if (titleKey) seenTitles.set(titleKey, existingIndex)
+      } else {
+        // Register the duplicate's URL/title against the surviving item so a
+        // later copy with another URL cannot slip through.
+        seenUrls.set(article.url, existingIndex)
+        if (titleKey) seenTitles.set(titleKey, existingIndex)
       }
-      seenTitlePrefixes.set(titleKey, article)
+      continue
     }
 
-    seenUrls.add(article.url)
+    const index = result.length
     result.push(article)
+    seenUrls.set(article.url, index)
+    if (titleKey) seenTitles.set(titleKey, index)
   }
 
   return result
 }
 
+interface DiversityQueue {
+  items: { index: number; article: NewsArticle }[]
+  head: number
+}
+
+interface HeapEntry {
+  source: string
+  index: number
+}
+
+function heapPush(heap: HeapEntry[], entry: HeapEntry): void {
+  heap.push(entry)
+  let current = heap.length - 1
+  while (current > 0) {
+    const parent = (current - 1) >> 1
+    if (heap[parent].index <= heap[current].index) break
+    const temp = heap[parent]
+    heap[parent] = heap[current]
+    heap[current] = temp
+    current = parent
+  }
+}
+
+function heapPop(heap: HeapEntry[]): HeapEntry | undefined {
+  if (heap.length === 0) return undefined
+  const first = heap[0]
+  const last = heap.pop() as HeapEntry
+  if (heap.length === 0) return first
+  heap[0] = last
+  let current = 0
+  for (;;) {
+    const left = current * 2 + 1
+    const right = left + 1
+    let smallest = current
+    if (left < heap.length && heap[left].index < heap[smallest].index) smallest = left
+    if (right < heap.length && heap[right].index < heap[smallest].index) smallest = right
+    if (smallest === current) break
+    const temp = heap[smallest]
+    heap[smallest] = heap[current]
+    heap[current] = temp
+    current = smallest
+  }
+  return first
+}
+
 export function applyDiversityLimit(articles: NewsArticle[], maxConsecutivePerSource = 2): NewsArticle[] {
+  if (articles.length <= 1) return [...articles]
+
+  // Group articles per source while keeping original order; a min-heap of each
+  // queue's front index lets us pick the earliest allowed article in
+  // O(n log sources) instead of splicing/findIndex over the whole array.
+  const queues = new Map<string, DiversityQueue>()
+  articles.forEach((article, index) => {
+    let queue = queues.get(article.sourceId)
+    if (!queue) {
+      queue = { items: [], head: 0 }
+      queues.set(article.sourceId, queue)
+    }
+    queue.items.push({ index, article })
+  })
+
+  const heap: HeapEntry[] = []
+  for (const [source, queue] of queues) {
+    heapPush(heap, { source, index: queue.items[0].index })
+  }
+
   const result: NewsArticle[] = []
-  const remaining = [...articles]
+  let lastSource: string | undefined
+  let consecutive = 0
 
-  while (remaining.length > 0) {
-    let chosenIndex = 0
+  while (result.length < articles.length) {
+    const front = heap[0]
+    if (!front) break
+    let chosenSource = front.source
+    const violatesLimit =
+      consecutive >= maxConsecutivePerSource &&
+      front.source === lastSource
 
-    // Check if the first article violates consecutive limit
-    if (result.length >= maxConsecutivePerSource) {
-      const lastSource = result[result.length - 1].sourceId
-      let consecutiveCount = 0
-      for (let i = result.length - 1; i >= 0; i--) {
-        if (result[i].sourceId === lastSource) consecutiveCount++
-        else break
+    if (violatesLimit) {
+      const held = heapPop(heap) as HeapEntry
+      const alternative = heap[0]
+      if (alternative && alternative.source !== lastSource) {
+        // Consume the earliest article from another source while keeping the
+        // held source's queue in the heap for the next pick.
+        const chosenEntry = heapPop(heap) as HeapEntry
+        heapPush(heap, held)
+        chosenSource = chosenEntry.source
+      } else {
+        heapPush(heap, held)
+        heapPop(heap)
+        chosenSource = held.source
       }
-
-      if (consecutiveCount >= maxConsecutivePerSource && remaining[0].sourceId === lastSource) {
-        // Find next article from different source
-        const altIndex = remaining.findIndex((a) => a.sourceId !== lastSource)
-        if (altIndex !== -1) {
-          chosenIndex = altIndex
-        }
-      }
+    } else {
+      heapPop(heap)
     }
 
-    result.push(remaining.splice(chosenIndex, 1)[0])
+    const queue = queues.get(chosenSource) as DiversityQueue
+    const chosen = queue.items[queue.head]
+    queue.head += 1
+    if (queue.head < queue.items.length) {
+      heapPush(heap, { source: chosenSource, index: queue.items[queue.head].index })
+    }
+
+    result.push(chosen.article)
+    if (chosenSource === lastSource) {
+      consecutive += 1
+    } else {
+      lastSource = chosenSource
+      consecutive = 1
+    }
   }
 
   return result
@@ -219,9 +372,11 @@ export function scoreFeedArticles(
   shuffleSeed?: string | number
 ): NewsArticle[] {
   const deduped = deduplicateArticles(articles)
+  const context = createRankingContext(profile)
+  const now = Date.now()
   const scored = deduped
     .map((a) => {
-      const score = calculateArticleScore(a, profile, seenIds)
+      const score = calculateArticleScore(a, profile, seenIds, now, context)
       return { ...a, score }
     })
     .filter((a) => a.score > 0)
@@ -234,6 +389,12 @@ export function scoreFeedArticles(
   return scored
 }
 
+export interface RankAndFilterOptions {
+  /** Set false when the caller reorders the result (e.g. feed mix) and will
+   * apply diversity/photo rules itself, avoiding a wasted extra pass. */
+  applyPolish?: boolean
+}
+
 export function rankAndFilterFeed(
   articles: NewsArticle[],
   profile: UserProfile,
@@ -241,7 +402,8 @@ export function rankAndFilterFeed(
   filterTopic?: string,
   filterLang?: string,
   onlyFollowed = false,
-  shuffleSeed?: string | number
+  shuffleSeed?: string | number,
+  options: RankAndFilterOptions = {}
 ): NewsArticle[] {
   let filtered = scoreFeedArticles(articles, profile, seenIds, shuffleSeed)
 
@@ -263,6 +425,8 @@ export function rankAndFilterFeed(
     const followedSet = new Set(profile.followedSources || [])
     filtered = filtered.filter((a) => followedSet.has(a.sourceId))
   }
+
+  if (options.applyPolish === false) return filtered
 
   // Apply diversity
   // Photo-first rule: each topic opens with an illustrated article when one exists.

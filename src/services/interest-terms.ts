@@ -21,6 +21,13 @@ const STOPWORDS = new Set([
 
 const MIN_TERM_LENGTH = 4
 const MAX_TERMS = 8
+const TERM_CACHE_MAX = 2000
+const TERM_CACHE_MAX_INPUT_LENGTH = 500
+
+// Titles repeat across ranking, feed mix and feedback handling; cache the
+// tokenized result so the same headline is not normalized/extracted on every
+// pass. Bounded and cleared wholesale to keep memory predictable.
+const termCache = new Map<string, string[]>()
 
 function normalize(text: string): string {
   return String(text || '')
@@ -33,7 +40,14 @@ function normalize(text: string): string {
 }
 
 export function extractInterestTerms(text: string, maxTerms = MAX_TERMS): string[] {
-  const normalized = normalize(text)
+  const source = String(text || '')
+  const canCache = maxTerms === MAX_TERMS && source.length <= TERM_CACHE_MAX_INPUT_LENGTH
+  if (canCache) {
+    const cached = termCache.get(source)
+    if (cached) return cached.slice()
+  }
+
+  const normalized = normalize(source)
   if (!normalized) return []
 
   const terms: string[] = []
@@ -47,6 +61,11 @@ export function extractInterestTerms(text: string, maxTerms = MAX_TERMS): string
     seen.add(word)
     terms.push(word)
     if (terms.length >= maxTerms) break
+  }
+
+  if (canCache) {
+    if (termCache.size >= TERM_CACHE_MAX) termCache.clear()
+    termCache.set(source, terms)
   }
 
   return terms
