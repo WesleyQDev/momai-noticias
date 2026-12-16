@@ -1,5 +1,9 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createIpcNewsStorage } from '../storage-ipc'
+
+afterEach(() => {
+  vi.useRealTimers()
+})
 
 describe('storage IPC bridge', () => {
   it('sends the extension id with every storage request', async () => {
@@ -44,5 +48,41 @@ describe('storage IPC bridge', () => {
     })
 
     await expect(bridge.storage.set('k', 1)).rejects.toThrow('quota_exceeded')
+  })
+
+  it('rejects pending requests after the storage IPC timeout', async () => {
+    vi.useFakeTimers()
+    const sent: any[] = []
+    let listener: (msg: any) => void = () => {}
+    const bridge = createIpcNewsStorage({
+      send: (msg: any) => {
+        sent.push(msg)
+      },
+      onResponse: (fn) => {
+        listener = fn
+      },
+      timeoutMs: 50
+    })
+
+    const request = bridge.storage.get('slow_key')
+    const rejection = expect(request).rejects.toThrow('storage IPC timeout: storage.get')
+    expect(sent).toHaveLength(1)
+
+    await vi.advanceTimersByTimeAsync(50)
+    await rejection
+
+    // A late response for an expired request is ignored safely.
+    listener({ type: 'storage-response', requestId: sent[0].requestId, result: { ok: true, value: 'late' } })
+  })
+
+  it('rejects immediately when the IPC channel throws while sending', async () => {
+    const bridge = createIpcNewsStorage({
+      send: () => {
+        throw new Error('channel closed')
+      },
+      onResponse: () => {}
+    })
+
+    await expect(bridge.storage.get('k')).rejects.toThrow('channel closed')
   })
 })
