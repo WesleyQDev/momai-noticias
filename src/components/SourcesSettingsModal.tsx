@@ -9,7 +9,7 @@ import { AVAILABLE_LANGUAGES, CANONICAL_TOPICS, TICKER_NEWS_TYPES } from '../ser
 interface SourcesSettingsModalProps {
   profile: UserProfile
   curatedSources: FeedSource[]
-  onSave: (updated: Partial<UserProfile>) => void
+  onSave: (updated: Partial<UserProfile>) => void | Promise<boolean | void>
   onResetOnboarding: () => void
   onClose: () => void
 }
@@ -42,6 +42,8 @@ export const SourcesSettingsModal: React.FC<SourcesSettingsModalProps> = ({
   // Sources added during this session, shown immediately even though the
   // server-side profile has not been re-fetched yet.
   const [addedSources, setAddedSources] = useState<FeedSource[]>([])
+  const [isSaving, setIsSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
 
   const toggleTickerType = (typeId: string) => {
     setTickerTypes((prev) => (prev.includes(typeId) ? prev.filter((id) => id !== typeId) : [...prev, typeId]))
@@ -97,7 +99,8 @@ export const SourcesSettingsModal: React.FC<SourcesSettingsModalProps> = ({
     }
   }
 
-  const handleSaveAll = () => {
+  const handleSaveAll = async () => {
+    if (isSaving) return
     // Send only the fields this screen owns. The full profile (and its custom
     // sources) is merged on the server, so a snapshot older than a source just
     // added here cannot erase it.
@@ -110,8 +113,20 @@ export const SourcesSettingsModal: React.FC<SourcesSettingsModalProps> = ({
       retentionDays,
       tickerTypes
     }
-    onSave(updates)
-    onClose()
+    setIsSaving(true)
+    setSaveError(null)
+    try {
+      const result = await onSave(updates)
+      if (result === false) {
+        setSaveError(t('app.errorLoading'))
+        setIsSaving(false)
+        return
+      }
+      onClose()
+    } catch {
+      setSaveError(t('app.errorLoading'))
+      setIsSaving(false)
+    }
   }
 
   const allSources = useMemo(() => {
@@ -458,17 +473,29 @@ export const SourcesSettingsModal: React.FC<SourcesSettingsModalProps> = ({
         )}
       </main>
 
+      {saveError && (
+        <p role="alert" className="px-4 pt-3 text-xs font-medium text-error">
+          {saveError}
+        </p>
+      )}
+
       {/* Footer */}
       <footer className="p-4 border-t border-border flex items-center justify-end gap-3 bg-card shrink-0">
-        <button type="button" onClick={onClose} className={THEME_CLASSES.buttonSecondary}>
+        <button
+          type="button"
+          onClick={onClose}
+          disabled={isSaving}
+          className={`${THEME_CLASSES.buttonSecondary} disabled:cursor-not-allowed disabled:opacity-40`}
+        >
           {t('settings.cancel')}
         </button>
         <button
           type="button"
-          onClick={handleSaveAll}
-          className="bg-text text-bg font-semibold px-5 py-2 rounded-lg text-xs transition-opacity hover:opacity-90 shadow-xs"
+          onClick={() => void handleSaveAll()}
+          disabled={isSaving}
+          className="bg-text text-bg font-semibold px-5 py-2 rounded-lg text-xs transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60 shadow-xs"
         >
-          {t('settings.saveChanges')}
+          {isSaving ? '...' : t('settings.saveChanges')}
         </button>
       </footer>
     </div>

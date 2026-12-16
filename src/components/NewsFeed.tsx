@@ -29,6 +29,32 @@ interface NewsFeedProps {
   onPageChange?: (page: number) => void
 }
 
+export interface NewsFeedLayout {
+  lead: NewsArticle | null
+  listArticles: NewsArticle[]
+  readAlso: NewsArticle[]
+}
+
+/**
+ * Splits a feed page into lead, main list and "Leia também" sidebar. The lead
+ * prefers the first article with an image, falls back to the first article,
+ * and is never repeated in the list or sidebar. The list never requires images.
+ */
+export function partitionNewsFeed(articles: NewsArticle[], showLead: boolean): NewsFeedLayout {
+  const lead = showLead && articles.length > 0
+    ? articles.find((article) => Boolean(article.image)) || articles[0]
+    : null
+  const rest = lead ? articles.filter((article) => article !== lead) : articles
+  if (!showLead) {
+    return { lead: null, listArticles: rest, readAlso: [] }
+  }
+  return {
+    lead,
+    listArticles: rest,
+    readAlso: rest.filter((article) => !article.image)
+  }
+}
+
 export const NewsFeed: React.FC<NewsFeedProps> = ({
   articles,
   savedArticleIds,
@@ -93,13 +119,7 @@ export const NewsFeed: React.FC<NewsFeedProps> = ({
     )
   }
 
-  const showLead = !isSearching
-  const withImage = articles.filter((article) => Boolean(article.image))
-  const withoutImage = articles.filter((article) => !article.image)
-  // A manchete principal só entra com imagem; sem nenhuma, cai para o topo.
-  const lead = showLead ? withImage[0] || articles[0] : null
-  const listArticles = showLead ? withImage.filter((article) => article !== lead) : articles
-  const readAlso = showLead ? withoutImage : []
+  const { lead, listArticles, readAlso } = partitionNewsFeed(articles, !isSearching)
   const hasReadAlso = readAlso.length > 0
   const totalLabel = t('app.totalArticles', { count: total })
 

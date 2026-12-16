@@ -76,8 +76,9 @@ export const NewsHeader: React.FC<NewsHeaderProps> = ({
           <div className="flex items-center gap-1 shrink-0 ml-auto">
             <button
               onClick={onRefresh}
-              disabled={isRefreshing}
+              disabled={isRefreshing || activeTab === 'saved'}
               title={t('app.refresh')}
+              aria-disabled={isRefreshing || activeTab === 'saved'}
               className="flex items-center gap-1.5 px-2 py-2 text-xs font-semibold text-text-muted hover:text-text transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <svg className={`w-4 h-4 ${isRefreshing ? 'animate-spin text-accent' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor">
