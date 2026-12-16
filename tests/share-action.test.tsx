@@ -1,7 +1,9 @@
-import { describe, expect, it, vi } from 'vitest'
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { mockShareOpen } = vi.hoisted(() => ({
-  mockShareOpen: vi.fn().mockResolvedValue({ shared: true })
+const { mockShareOpen, checkArticleEmbedMock } = vi.hoisted(() => ({
+  mockShareOpen: vi.fn().mockResolvedValue({ shared: true }),
+  checkArticleEmbedMock: vi.fn().mockResolvedValue({ ok: true, embeddable: true })
 }))
 
 vi.mock('momai:sdk', () => ({
@@ -11,10 +13,19 @@ vi.mock('momai:sdk', () => ({
       open: mockShareOpen,
       close: vi.fn()
     }
+  },
+  getSDK: () => ({
+    registry: { registerRenderer: vi.fn() }
+  })
+}))
+
+vi.mock('../src/services/api', () => ({
+  newsApi: {
+    checkArticleEmbed: checkArticleEmbedMock
   }
 }))
 
-import { renderToStaticMarkup } from 'react-dom/server'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { NewsLead } from '../src/components/NewsLead'
 import { NewsListItem } from '../src/components/NewsListItem'
 import { ArticleReaderView } from '../src/components/ArticleReaderView'
@@ -34,34 +45,56 @@ const sampleArticle: NewsArticle = {
   language: 'pt-BR'
 }
 
+const expectedShare = {
+  title: sampleArticle.title,
+  text: sampleArticle.summary,
+  url: sampleArticle.url
+}
+
 describe('momai-noticias share integration', () => {
-  it('renders share button in NewsLead with title and icon', () => {
-    const html = renderToStaticMarkup(
+  beforeEach(() => {
+    mockShareOpen.mockClear()
+  })
+
+  it('opens the host share sheet when the NewsLead share button is clicked', () => {
+    const onArticleClick = vi.fn()
+    render(
       <NewsLead
         article={sampleArticle}
         isSaved={false}
         onToggleSave={() => {}}
-        onArticleClick={() => {}}
+        onArticleClick={onArticleClick}
       />
     )
-    expect(html).toContain('title="Compartilhar"')
-    expect(html).toContain('Novidades no MomAI')
+
+    const button = screen.getByTitle('Compartilhar')
+    fireEvent.click(button)
+
+    expect(mockShareOpen).toHaveBeenCalledTimes(1)
+    expect(mockShareOpen).toHaveBeenCalledWith(expectedShare)
+    expect(onArticleClick).not.toHaveBeenCalled()
   })
 
-  it('renders share button in NewsListItem with title and icon', () => {
-    const html = renderToStaticMarkup(
+  it('opens the host share sheet when the NewsListItem share button is clicked', () => {
+    const onArticleClick = vi.fn()
+    render(
       <NewsListItem
         article={sampleArticle}
         isSaved={false}
         onToggleSave={() => {}}
-        onArticleClick={() => {}}
+        onArticleClick={onArticleClick}
       />
     )
-    expect(html).toContain('title="Compartilhar"')
+
+    fireEvent.click(screen.getByTitle('Compartilhar'))
+
+    expect(mockShareOpen).toHaveBeenCalledTimes(1)
+    expect(mockShareOpen).toHaveBeenCalledWith(expectedShare)
+    expect(onArticleClick).not.toHaveBeenCalled()
   })
 
-  it('renders share button in ArticleReaderView', () => {
-    const html = renderToStaticMarkup(
+  it('opens the host share sheet when the ArticleReaderView share button is clicked', () => {
+    render(
       <ArticleReaderView
         article={sampleArticle}
         isSaved={false}
@@ -69,13 +102,59 @@ describe('momai-noticias share integration', () => {
         onBack={() => {}}
       />
     )
-    expect(html).toContain('title="Compartilhar"')
+
+    fireEvent.click(screen.getByTitle('Compartilhar'))
+
+    expect(mockShareOpen).toHaveBeenCalledTimes(1)
+    expect(mockShareOpen).toHaveBeenCalledWith(expectedShare)
   })
 
-  it('renders share button in ChatNewsCard for articles', () => {
-    const html = renderToStaticMarkup(
-      <ChatNewsCard data={{ articles: [sampleArticle] }} />
-    )
-    expect(html).toContain('title="Compartilhar"')
+  it('opens the host share sheet when the ChatNewsCard share button is clicked', () => {
+    render(<ChatNewsCard data={{ articles: [sampleArticle] }} />)
+
+    fireEvent.click(screen.getByTitle('Compartilhar'))
+
+    expect(mockShareOpen).toHaveBeenCalledTimes(1)
+    expect(mockShareOpen).toHaveBeenCalledWith(expectedShare)
   })
+
+  it('copies the article link and resets the feedback after the timeout', () => {
+    vi.useFakeTimers()
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    const originalDescriptor = Object.getOwnPropertyDescriptor(window.navigator, 'clipboard')
+    Object.defineProperty(window.navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText }
+    })
+    try {
+      render(
+        <NewsLead
+          article={sampleArticle}
+          isSaved={false}
+          onToggleSave={() => {}}
+          onArticleClick={() => {}}
+        />
+      )
+
+      fireEvent.click(screen.getByTitle('Copiar link'))
+      expect(writeText).toHaveBeenCalledWith(sampleArticle.url)
+      expect(screen.getByTitle('Link copiado!')).toBeTruthy()
+
+      act(() => {
+        vi.advanceTimersByTime(2000)
+      })
+      expect(screen.getByTitle('Copiar link')).toBeTruthy()
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(window.navigator, 'clipboard', originalDescriptor)
+      } else {
+        delete (window.navigator as any).clipboard
+      }
+      vi.useRealTimers()
+    }
+  })
+})
+
+afterEach(() => {
+  vi.useRealTimers()
 })

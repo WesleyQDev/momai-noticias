@@ -1,4 +1,9 @@
-import { describe, expect, it, vi } from 'vitest'
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const { addCustomSourceMock } = vi.hoisted(() => ({
+  addCustomSourceMock: vi.fn()
+}))
 
 vi.mock('momai:sdk', () => ({
   default: {
@@ -11,11 +16,12 @@ vi.mock('momai:sdk', () => ({
 
 vi.mock('../src/services/api', () => ({
   newsApi: {
-    addCustomSource: vi.fn()
+    addCustomSource: addCustomSourceMock
   }
 }))
 
 import { renderToStaticMarkup } from 'react-dom/server'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { OnboardingModal } from '../src/components/OnboardingModal'
 import { DEFAULT_USER_PROFILE } from '../src/services/types'
 import type { FeedSource } from '../src/services/types'
@@ -61,6 +67,10 @@ const curatedSources: FeedSource[] = [
 ]
 
 describe('OnboardingModal', () => {
+  beforeEach(() => {
+    addCustomSourceMock.mockReset()
+  })
+
   it('renders the 3-stage calm editorial header, vector flags, languages and topics on stage 1', () => {
     const html = renderToStaticMarkup(
       <OnboardingModal
@@ -184,6 +194,118 @@ describe('OnboardingModal', () => {
     expect(html).toContain('Concluir e Explorar')
     expect(html).not.toContain('✨')
     expect(TICKER_NEWS_TYPES).toHaveLength(4)
+  })
+
+  it('navigates stages and toggles topics and sources through real clicks', () => {
+    const onComplete = vi.fn()
+    render(
+      <OnboardingModal
+        initialProfile={{
+          ...DEFAULT_USER_PROFILE,
+          languages: ['pt-BR'],
+          interests: ['tecnologia', 'economia', 'geral'],
+          followedSources: ['g1-geral', 'tecnoblog']
+        }}
+        curatedSources={curatedSources}
+        onComplete={onComplete}
+      />
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Continuar' }))
+    expect(screen.getByText('Siga suas fontes favoritas')).toBeTruthy()
+    expect(screen.getByText('2 de 2 selecionadas')).toBeTruthy()
+
+    const g1 = screen.getByText('G1').closest('button') as HTMLButtonElement
+    expect(g1.getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(g1)
+    expect(g1.getAttribute('aria-pressed')).toBe('false')
+    expect(screen.getByText('1 de 2 selecionadas')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Voltar' }))
+    expect(screen.getByText('Configure sua edição')).toBeTruthy()
+    expect(screen.getByText('2 selecionados')).toBeTruthy()
+
+    const economy = screen.getByRole('button', { name: /Economia/ })
+    expect(economy.getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(economy)
+    expect(economy.getAttribute('aria-pressed')).toBe('false')
+    // One selected language + one selected visible topic.
+    expect(screen.getAllByText('1 selecionado')).toHaveLength(2)
+    expect(onComplete).not.toHaveBeenCalled()
+  })
+
+  it('adds a custom source on stage 2 and filters the source list', async () => {
+    addCustomSourceMock.mockResolvedValue({
+      ok: true,
+      source: {
+        id: 'custom-new',
+        title: 'Novo Feed',
+        homepage: 'https://novo.example',
+        feed: 'https://novo.example/rss',
+        language: 'pt-BR',
+        topics: ['geral'],
+        isCustom: true
+      }
+    })
+    render(
+      <OnboardingModal
+        initialStep={2}
+        initialProfile={{
+          ...DEFAULT_USER_PROFILE,
+          languages: ['pt-BR'],
+          followedSources: ['g1-geral']
+        }}
+        curatedSources={curatedSources}
+        onComplete={() => {}}
+      />
+    )
+
+    const urlInput = screen.getByPlaceholderText('Adicionar site ou RSS (ex: tecnoblog.net)') as HTMLInputElement
+    fireEvent.change(urlInput, { target: { value: 'https://novo.example' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Adicionar' }))
+
+    expect(addCustomSourceMock).toHaveBeenCalledWith('https://novo.example')
+    expect(await screen.findByText('Fonte adicionada com sucesso!')).toBeTruthy()
+    expect(screen.getByText('Novo Feed')).toBeTruthy()
+    expect(screen.getByText('novo.example')).toBeTruthy()
+    expect(urlInput.value).toBe('')
+
+    const filterInput = screen.getByPlaceholderText('Filtrar fontes...')
+    fireEvent.change(filterInput, { target: { value: 'tecno' } })
+    expect(screen.queryByText('G1')).toBeNull()
+    expect(screen.getByText('Tecnoblog')).toBeTruthy()
+  })
+
+  it('adds and removes muted keywords and finishes onboarding on stage 3', () => {
+    const onComplete = vi.fn()
+    render(
+      <OnboardingModal
+        initialStep={3}
+        initialProfile={{
+          ...DEFAULT_USER_PROFILE,
+          mutedKeywords: ['spoilers']
+        }}
+        curatedSources={curatedSources}
+        onComplete={onComplete}
+      />
+    )
+
+    const keywordInput = screen.getByPlaceholderText(
+      'Ex: spoilers, time X, fofoca (pressione Enter)'
+    )
+    fireEvent.change(keywordInput, { target: { value: 'Fofoca' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Adicionar' }))
+    expect(screen.getByText('fofoca')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remover termo: spoilers' }))
+    expect(screen.queryByText('spoilers')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Concluir e Explorar' }))
+
+    expect(onComplete).toHaveBeenCalledTimes(1)
+    const completed = onComplete.mock.calls[0][0]
+    expect(completed.onboardingCompleted).toBe(true)
+    expect(completed.mutedKeywords).toEqual(['fofoca'])
   })
 })
 
