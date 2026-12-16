@@ -106,7 +106,7 @@ export default function NoticiasHeadlinesWidget({
 
 import { translate } from '../services/i18n'
 
-NoticiasHeadlinesWidget.contextMenu = [
+NoticiasHeadlinesWidget.contextMenu = () => [
   {
     id: 'view_news',
     label: translate('widget.headlines.viewNews'),
@@ -116,9 +116,9 @@ NoticiasHeadlinesWidget.contextMenu = [
 
 NoticiasHeadlinesWidget.customization = {
   isCustomized: (config?: Record<string, unknown>) => isHeadlinesConfigCustomized(config),
-  title: translate('widget.headlines.customizeTitle'),
+  title: () => translate('widget.headlines.customizeTitle'),
   defaults: {},
-  options: [
+  options: () => [
     {
       key: 'topic',
       kind: 'select',

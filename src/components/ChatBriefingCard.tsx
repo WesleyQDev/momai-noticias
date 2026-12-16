@@ -1,5 +1,5 @@
 // src/components/ChatBriefingCard.tsx
-import React, { useState } from 'react'
+import React, { useMemo, useState } from 'react'
 import type { BriefingResponse } from '../services/types'
 import { useExtensionLocale, formatRelativeTime } from '../services/i18n'
 import { navigateTo } from '../registry-bridge'
@@ -7,9 +7,20 @@ import { THEME_CLASSES } from '../services/theme'
 import { getProxiedImageUrl } from '../services/image-proxy-url'
 
 export const ChatBriefingCard: React.FC<{ data?: BriefingResponse }> = ({ data }) => {
-  const { t } = useExtensionLocale()
+  const { t, locale } = useExtensionLocale()
   const briefing = data?.briefing || []
   const [brokenImageKeys, setBrokenImageKeys] = useState<ReadonlySet<string>>(() => new Set())
+  const formattedDate = useMemo(() => {
+    const timestamp =
+      typeof data?.generatedAt === 'number' && Number.isFinite(data.generatedAt)
+        ? data.generatedAt
+        : Date.now()
+    try {
+      return new Date(timestamp).toLocaleDateString(locale)
+    } catch {
+      return new Date(timestamp).toISOString().slice(0, 10)
+    }
+  }, [data?.generatedAt, locale])
 
   if (briefing.length === 0) {
     return (
@@ -29,15 +40,22 @@ export const ChatBriefingCard: React.FC<{ data?: BriefingResponse }> = ({ data }
           </h3>
         </div>
         <span className="text-[10px] text-text-muted">
-          {new Date().toLocaleDateString()}
+          {formattedDate}
         </span>
       </div>
 
       <div className="space-y-3">
-        {briefing.map((section) => (
+        {briefing.map((section) => {
+          const topicKey = `topics.${section.topic}`
+          const translatedTopic = t(topicKey)
+          const topicLabel =
+            translatedTopic === topicKey
+              ? section.topicLabel || section.topic
+              : translatedTopic
+          return (
           <div key={section.topic} className="space-y-1.5">
             <h4 className="font-bold text-accent text-[11px] uppercase tracking-wider flex items-center gap-1.5">
-              <span>•</span> {section.topicLabel}
+              <span>•</span> {topicLabel}
             </h4>
             <div className="space-y-1 pl-2">
               {section.articles.map((art, artIndex) => {
@@ -96,7 +114,8 @@ export const ChatBriefingCard: React.FC<{ data?: BriefingResponse }> = ({ data }
               })}
             </div>
           </div>
-        ))}
+          )
+        })}
       </div>
 
       <button

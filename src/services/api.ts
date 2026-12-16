@@ -89,10 +89,10 @@ export const newsApi = {
     executeCommand<{ ok: boolean; sources: (FeedSource & { isFollowed: boolean; isBlocked: boolean })[] }>('list_sources', { language }),
 
   addCustomSource: (url: string, title?: string, language?: string) =>
-    executeCommand<{ ok: boolean; source?: FeedSource; error?: string; errorCode?: string }>('add_custom_source', { url, title, language }),
+    executeCommand<{ ok: boolean; source?: FeedSource; error?: string; errorCode?: string; errorParams?: Record<string, string | number> }>('add_custom_source', { url, title, language }),
 
   discoverFeed: (url: string) =>
-    executeCommand<{ ok: boolean; feeds?: { url: string; title?: string }[]; error?: string }>('discover_feed', { url }),
+    executeCommand<{ ok: boolean; feeds?: { url: string; title?: string }[]; errorCode?: string; errorParams?: Record<string, string | number>; error?: string }>('discover_feed', { url }),
 
   checkArticleEmbed: (url: string) =>
     executeCommand<{ ok: boolean; embeddable?: boolean; reason?: string; error?: string }>('check_article_embed', { url }),

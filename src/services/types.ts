@@ -92,6 +92,10 @@ export interface FeedResponse {
   nextOffset?: number
   offset?: number
   syncing?: boolean
+  directResponseCode?: string
+  directResponseParams?: Record<string, string | number>
+  errorCode?: string
+  errorParams?: Record<string, string | number>
   error?: string
 }
 
@@ -99,11 +103,15 @@ export interface BriefingResponse {
   ok: boolean
   briefing: {
     topic: CanonicalTopic
-    topicLabel: string
+    topicLabel?: string
     articles: NewsArticle[]
   }[]
   generatedAt: number
+  directResponseCode?: string
+  directResponseParams?: Record<string, string | number>
   directResponse?: string
+  errorCode?: string
+  errorParams?: Record<string, string | number>
   error?: string
 }
 

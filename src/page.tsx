@@ -6,7 +6,7 @@ import { useExtensionEvents } from 'momai:events'
 import { useExtensionVisibility } from 'momai:sdk'
 import { newsApi } from './services/api'
 import { useFeedPagination } from './hooks/useFeedPagination'
-import { useExtensionLocale } from './services/i18n'
+import { useExtensionLocale, translateQuoteLabel } from './services/i18n'
 import { THEME_CLASSES } from './services/theme'
 import type { NewsArticle, SavedArticle, UserProfile, FeedSource, ArticleFeedback } from './services/types'
 import { DEFAULT_USER_PROFILE } from './services/types'
@@ -421,15 +421,8 @@ export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsAct
     scrollFeedToTop(scrollContainerRef.current)
   }
 
-  const handleQuoteClick = (quoteLabel: string) => {
-    const termMap: Record<string, string> = {
-      DÓLAR: 'Dólar',
-      DOLAR: 'Dólar',
-      EURO: 'Euro',
-      BITCOIN: 'Bitcoin',
-      IBOVESPA: 'Ibovespa'
-    }
-    const searchTerm = termMap[quoteLabel.toUpperCase()] || quoteLabel
+  const handleQuoteClick = (quoteKey: string) => {
+    const searchTerm = translateQuoteLabel(quoteKey, t) || quoteKey
     lastFeedTabRef.current = 'economia'
     setSelectedArticle(null)
     setActiveTab('economia')

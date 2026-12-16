@@ -62,10 +62,10 @@ export function useHeadlineStory(
       }
       setLoading(false)
       setError('')
-    } catch (err) {
+    } catch {
       if (requestId !== requestRef.current) return
       setLoading(false)
-      setError(err instanceof Error ? err.message : 'Load failed.')
+      setError('headlines_unavailable')
     }
   }, [fillQueue])
 
