@@ -2,6 +2,8 @@
 // Semantic CSS helpers matching MomAI host tokens
 
 export const THEME_CLASSES = {
+  focusRing:
+    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:ring-offset-2 focus-visible:ring-offset-bg',
   container: 'w-full h-full flex flex-col bg-bg text-text overflow-y-auto font-sans',
   card: 'bg-card border border-border rounded-2xl shadow-xs transition-all duration-200 hover:shadow-md hover:border-border',
   cardHighlight: 'bg-card border border-accent/40 rounded-2xl shadow-sm',
