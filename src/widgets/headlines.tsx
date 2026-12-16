@@ -9,6 +9,7 @@ import { WidgetLoading, WidgetState } from './components/WidgetState'
 import StoryCard from './components/StoryCard'
 import type { HeadlineRow } from './services/headlineItems'
 import type { NewsArticle } from '../services/types'
+import { ExtensionStyles } from '../components/ExtensionStyles'
 
 export interface WidgetActionDetail {
   actionId?: string
@@ -102,6 +103,7 @@ export default function NoticiasHeadlinesWidget({
 
   return (
     <div ref={ref} className="w-full h-full min-h-0 overflow-hidden">
+      <ExtensionStyles />
       {loading && !story ? (
         <WidgetLoading message={t('widget.headlines.loading')} />
       ) : error && !story ? (

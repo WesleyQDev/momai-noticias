@@ -8,6 +8,7 @@ import { ChatBriefingCard } from './components/ChatBriefingCard'
 import { newsApi } from './services/api'
 import { useExtensionLocale, formatRelativeTime } from './services/i18n'
 import { THEME_CLASSES } from './services/theme'
+import { ExtensionStyles } from './components/ExtensionStyles'
 import { safeArticleUrl } from './services/safe-url'
 import { panelDayKey, resolvePanelFeedResult } from './services/panel-state'
 import type { NewsArticle } from './services/types'
@@ -90,6 +91,7 @@ export default function MomAINoticiasPanel() {
 
   return (
     <div className="p-3.5 flex flex-col gap-3 text-xs bg-bg min-h-full">
+      <ExtensionStyles />
       <div className="flex items-center justify-between border-b border-border pb-2">
         <div className="flex items-center gap-1.5 font-bold text-text">
           <span>📰</span>

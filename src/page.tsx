@@ -19,6 +19,7 @@ import { SavedArticlesView } from './components/SavedArticlesView'
 import { OnboardingModal } from './components/OnboardingModal'
 import { SourcesSettingsModal } from './components/SourcesSettingsModal'
 import { ArticleReaderView } from './components/ArticleReaderView'
+import { ExtensionStyles } from './components/ExtensionStyles'
 import { isExtensionEventType } from './services/extension-events'
 import {
   addSavedArticleIds,
@@ -730,6 +731,7 @@ export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsAct
   if (showOnboarding) {
     return (
       <div ref={onboardingContainerRef} className="w-full h-full">
+        <ExtensionStyles />
         <OnboardingModal
           initialProfile={profile}
           curatedSources={curatedSources}
@@ -743,6 +745,7 @@ export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsAct
   if (showSettings) {
     return (
       <div ref={settingsContainerRef} className="w-full h-full">
+        <ExtensionStyles />
         <SourcesSettingsModal
           profile={profile}
           curatedSources={curatedSources}
@@ -761,6 +764,7 @@ export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsAct
   if (selectedArticle) {
     return (
       <div ref={readerContainerRef} className="w-full h-full">
+        <ExtensionStyles />
         <ArticleReaderView
           article={selectedArticle}
           isSaved={savedArticleIds.has(selectedArticle.id) || savedArticleIds.has(selectedArticle.url)}
@@ -786,6 +790,7 @@ export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsAct
 
   return (
     <div ref={scrollContainerRef} className={THEME_CLASSES.container}>
+      <ExtensionStyles />
       {/* Top Header & Navigation */}
       <NewsHeader
         searchQuery={searchQuery}
