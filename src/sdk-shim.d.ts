@@ -51,13 +51,3 @@ declare module 'momai:sdk' {
   export function useExtensionVisibility(explicitIsActive?: boolean, extensionId?: string): boolean
 }
 
-declare module 'momai:registry' {
-  export function registerRenderer(type: string, rendererComponent: any, extensionId?: string): void
-  export function getRenderer(type: string): any
-}
-
-declare module '*.png' {
-  const value: string
-  export default value
-}
-
