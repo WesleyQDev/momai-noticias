@@ -47,7 +47,7 @@
       "poll": "SONDAGGIO",
       "urgent": "ULTIM'ORA",
       "headline": "IN PRIMO PIANO",
-      "ariaLabel": "Striscia quotazioni di mercado e ultime notizie",
+      "ariaLabel": "Striscia quotazioni di mercato e ultime notizie",
       "quoteTitle": "Vedi notizie su {quote}"
     }
   },
@@ -60,7 +60,7 @@
     "cultura": "Cultura e Spettacolo",
     "games": "Videogiochi",
     "saude": "Salute",
-    "mundo": "Mundo",
+    "mundo": "Mondo",
     "geral": "Generale"
   },
   "newsTypes": {
