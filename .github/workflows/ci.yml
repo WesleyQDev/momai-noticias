@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Test
+        run: pnpm test
+
+      # No host (MomAI) checkout exists in CI: build.mjs resolves momai:events
+      # via MOMAI_SRC_DIR/candidatos when available and otherwise falls back to
+      # the bundled local shim with an explicit warning (MD-04).
+      - name: Build
+        run: pnpm build
+
+      # Informational until the dependency updates land (T-DEPS: BE-07/QA-04,
+      # vitest + fast-xml-parser advisories). Drop continue-on-error once green.
+      - name: Audit
+        continue-on-error: true
+        run: pnpm audit --audit-level=moderate
