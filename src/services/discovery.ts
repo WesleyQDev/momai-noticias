@@ -1,4 +1,5 @@
 // src/services/discovery.ts
+import { isPrivateNetworkUrl } from './url-safety.ts'
 
 export interface DiscoveredFeed {
   feedUrl: string
@@ -23,10 +24,14 @@ export function extractFeedUrlsFromHtml(html: string, baseUrl: string): Discover
 
       if (hrefMatch && hrefMatch[1]) {
         try {
-          const resolvedUrl = new URL(hrefMatch[1], baseUrl).toString()
-          // Feeds are fetched by the worker: only web URLs are acceptable, so
-          // a hostile page cannot hand over a javascript:/data: feed.
-          if (!/^https?:/i.test(resolvedUrl)) continue
+          const resolved = new URL(hrefMatch[1].trim(), baseUrl)
+          // Feeds are fetched by the worker: only public web URLs are
+          // acceptable, so a hostile page cannot hand over javascript:/data:
+          // or private-network feeds.
+          if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') continue
+          if (resolved.username || resolved.password) continue
+          const resolvedUrl = resolved.toString()
+          if (isPrivateNetworkUrl(resolvedUrl)) continue
           feeds.push({
             feedUrl: resolvedUrl,
             title: titleMatch ? titleMatch[1] : undefined,

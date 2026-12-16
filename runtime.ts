@@ -4,7 +4,9 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { parseFeedXml, sanitizeUrl, extractImageFromHtml, decodeFeedBuffer, upgradeImageUrl } from './src/services/feed-parser.ts'
+import { lookup as dnsLookup } from 'node:dns/promises'
+import { isIP } from 'node:net'
+import { parseFeedXml, sanitizeUrl, extractImageFromHtml, decodeFeedBuffer, upgradeImageUrl, MAX_FEED_XML_BYTES } from './src/services/feed-parser.ts'
 import { extractFeedUrlsFromHtml, COMMON_FEED_PATHS } from './src/services/discovery.ts'
 import { resolveCatalogPath } from './src/services/catalog-path.ts'
 import { rankAndFilterFeed, scoreFeedArticles, applyDiversityLimit, decayAffinities } from './src/services/ranking.ts'
@@ -15,7 +17,7 @@ import { buildFeedMix, spreadSameCategory, ensureFirstOfTopicHasPhoto } from './
 import { extractInterestTerms } from './src/services/interest-terms.ts'
 import { classifyTextToTopics } from './src/services/categories.ts'
 import { resolveUserProfile, mergeCustomSources } from './src/services/profile.ts'
-import { isPrivateNetworkUrl } from './src/services/url-safety.ts'
+import { isPrivateIpAddress, isPrivateNetworkUrl } from './src/services/url-safety.ts'
 import { safeArticleUrl } from './src/services/safe-url.ts'
 import { fetchMarketQuotes, extractTickerArticles, buildTickerFeed } from './src/services/market-ticker.ts'
 import type { NewsArticle, FeedSource, UserProfile, CanonicalTopic, SavedArticle } from './src/services/types.ts'
@@ -548,8 +550,11 @@ const inMemoryArticles = new Map<string, NewsArticle>()
 const feedHttpCache = new Map<string, { etag?: string; lastModified?: string; lastFetchedAt: number }>()
 const ogImageCache = new Map<string, string>()
 const embedPolicyCache = new Map<string, { embeddable: boolean; reason?: string }>()
+const dnsSafetyCache = new Map<string, { privateHost: boolean; expiresAt: number }>()
 const OG_IMAGE_CACHE_MAX = 500
 const EMBED_POLICY_CACHE_MAX = 500
+const DNS_SAFETY_CACHE_MAX = 500
+const DNS_SAFETY_CACHE_TTL_MS = 5 * 60 * 1000
 // Scroll sessions for the infinite feed (see src/services/feed-pages.ts).
 const feedPageStore = createFeedPageStore()
 
@@ -562,24 +567,78 @@ function setCapped<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: number): 
 }
 
 const OG_HTML_LIMIT_BYTES = 128 * 1024
+const DISCOVERY_HTML_LIMIT_BYTES = 1024 * 1024
+const DISCOVERY_FEED_PROBE_LIMIT_BYTES = 256 * 1024
+const MAX_REDIRECTS = 5
 
-// Reads only the beginning of an HTML response: article pages can be several
-// megabytes and all the og:image meta tags live in the <head>.
-async function readLimitedText(res: Response, maxBytes: number): Promise<string> {
+class ResponseTooLargeError extends Error {
+  constructor(message = 'Response body exceeds size limit') {
+    super(message)
+    this.name = 'ResponseTooLargeError'
+  }
+}
+
+class SafeFetchError extends Error {
+  code: string
+
+  constructor(code: string, message: string) {
+    super(message)
+    this.name = 'SafeFetchError'
+    this.code = code
+  }
+}
+
+async function discardBody(res: Response): Promise<void> {
+  try {
+    const body = res.body as ReadableStream<Uint8Array> | null
+    if (body && typeof body.cancel === 'function') {
+      await body.cancel()
+    }
+  } catch {}
+}
+
+// Reads at most maxBytes from a response. Strict mode rejects larger bodies
+// (feeds); truncate mode keeps the beginning (HTML head/discovery).
+async function readLimitedBytes(res: Response, maxBytes: number, truncate: boolean): Promise<Buffer> {
   const body = res.body as ReadableStream<Uint8Array> | null
   if (!body || typeof (body as any).getReader !== 'function') {
-    return res.text()
+    let buffer: Buffer
+    if (typeof res.arrayBuffer === 'function') {
+      buffer = Buffer.from(await res.arrayBuffer())
+    } else {
+      buffer = Buffer.from(await res.text(), 'utf8')
+    }
+    if (buffer.length > maxBytes) {
+      if (!truncate) throw new ResponseTooLargeError()
+      return buffer.subarray(0, maxBytes)
+    }
+    return buffer
   }
+
   const reader = body.getReader()
-  const chunks: Uint8Array[] = []
+  const chunks: Buffer[] = []
   let total = 0
   try {
-    while (total < maxBytes) {
+    while (true) {
+      if (truncate && total >= maxBytes) break
       const { done, value } = await reader.read()
       if (done) break
-      if (value) {
-        chunks.push(value)
-        total += value.length
+      if (!value || value.length === 0) continue
+      const chunk = Buffer.from(value)
+      if (truncate) {
+        const remaining = maxBytes - total
+        if (remaining <= 0) break
+        if (chunk.length > remaining) {
+          chunks.push(chunk.subarray(0, remaining))
+          total += remaining
+          break
+        }
+        chunks.push(chunk)
+        total += chunk.length
+      } else {
+        if (total + chunk.length > maxBytes) throw new ResponseTooLargeError()
+        chunks.push(chunk)
+        total += chunk.length
       }
     }
   } finally {
@@ -587,7 +646,116 @@ async function readLimitedText(res: Response, maxBytes: number): Promise<string>
       await reader.cancel()
     } catch {}
   }
-  return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))).toString('utf8')
+  return Buffer.concat(chunks, total)
+}
+
+// Reads only the beginning of an HTML response: article pages can be several
+// megabytes and all the og:image meta tags live in the <head>.
+export async function readLimitedText(res: Response, maxBytes: number): Promise<string> {
+  const buffer = await readLimitedBytes(res, maxBytes, true)
+  return buffer.toString('utf8')
+}
+
+async function isResolvedHostPrivate(hostname: string): Promise<boolean> {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
+  if (!host) return true
+  if (isIP(host) !== 0) return isPrivateIpAddress(host)
+
+  const now = Date.now()
+  const cached = dnsSafetyCache.get(host)
+  if (cached && cached.expiresAt > now) return cached.privateHost
+
+  try {
+    const addresses = await dnsLookup(host, { all: true, verbatim: true })
+    if (!Array.isArray(addresses) || addresses.length === 0) return true
+    const privateHost = addresses.some((entry) => isPrivateIpAddress(String(entry?.address || '')))
+    setCapped(
+      dnsSafetyCache,
+      host,
+      { privateHost, expiresAt: now + DNS_SAFETY_CACHE_TTL_MS },
+      DNS_SAFETY_CACHE_MAX
+    )
+    return privateHost
+  } catch {
+    // Fail closed: if the host cannot be resolved we do not fetch it.
+    return true
+  }
+}
+
+async function validateRemoteUrl(
+  rawUrl: string
+): Promise<
+  | { ok: true; url: string }
+  | { ok: false; errorCode: 'invalid_url' | 'private_url'; error: string }
+> {
+  let parsed: URL
+  try {
+    parsed = new URL(String(rawUrl || '').trim())
+  } catch {
+    return { ok: false, errorCode: 'invalid_url', error: 'URL inválida.' }
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { ok: false, errorCode: 'invalid_url', error: 'Apenas URLs http/https são permitidas.' }
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, errorCode: 'invalid_url', error: 'URL com credenciais não permitida.' }
+  }
+  if (!parsed.hostname) {
+    return { ok: false, errorCode: 'invalid_url', error: 'URL inválida.' }
+  }
+  if (isPrivateNetworkUrl(parsed.toString())) {
+    return { ok: false, errorCode: 'private_url', error: 'Endereço de rede privada não permitido.' }
+  }
+  const hostname = parsed.hostname.replace(/^\[|\]$/g, '')
+  if (await isResolvedHostPrivate(hostname)) {
+    return { ok: false, errorCode: 'private_url', error: 'Endereço de rede privada não permitido.' }
+  }
+  return { ok: true, url: parsed.toString() }
+}
+
+// Fetches with manual redirect handling: every hop is validated (scheme,
+// credentials, private/literal host and DNS resolution) and the timeout stays
+// active until the caller finishes consuming the body.
+async function fetchWithSafeRedirects<T>(
+  rawUrl: string,
+  options: {
+    headers?: Record<string, string>
+    timeoutMs: number
+    maxRedirects?: number
+    consume: (res: Response, finalUrl: string) => Promise<T>
+  }
+): Promise<T> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs)
+  try {
+    let currentUrl = rawUrl
+    const maxRedirects = options.maxRedirects ?? MAX_REDIRECTS
+    for (let redirects = 0; ; redirects++) {
+      const validation = await validateRemoteUrl(currentUrl)
+      if (!validation.ok) throw new SafeFetchError(validation.errorCode, validation.error)
+      currentUrl = validation.url
+      const res = await fetch(currentUrl, {
+        headers: options.headers,
+        redirect: 'manual',
+        signal: controller.signal
+      })
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get('location')
+        await discardBody(res)
+        if (!location) throw new SafeFetchError('invalid_redirect', 'Redirecionamento sem destino.')
+        if (redirects >= maxRedirects) throw new SafeFetchError('too_many_redirects', 'Muitos redirecionamentos.')
+        try {
+          currentUrl = new URL(location, currentUrl).toString()
+        } catch {
+          throw new SafeFetchError('invalid_redirect', 'Destino de redirecionamento inválido.')
+        }
+        continue
+      }
+      return await options.consume(res, currentUrl)
+    }
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 const USER_AGENT = 'MomAI-News-Reader/1.0 (+https://github.com/WesleyQDev/momai)'
@@ -634,7 +802,7 @@ async function getSeenArticleIds(): Promise<Set<string>> {
 }
 
 // Fetch single feed with timeout, backoff, and caching headers
-async function fetchSingleFeed(source: FeedSource): Promise<NewsArticle[]> {
+export async function fetchSingleFeed(source: FeedSource): Promise<NewsArticle[]> {
   try {
     const headers: Record<string, string> = {
       'User-Agent': USER_AGENT,
@@ -645,58 +813,53 @@ async function fetchSingleFeed(source: FeedSource): Promise<NewsArticle[]> {
     if (cachedHeaders?.etag) headers['If-None-Match'] = cachedHeaders.etag
     if (cachedHeaders?.lastModified) headers['If-Modified-Since'] = cachedHeaders.lastModified
 
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS)
+    return await fetchWithSafeRedirects(source.feed, {
+      headers,
+      timeoutMs: FETCH_TIMEOUT_MS,
+      consume: async (res) => {
+        if (res.status === 304) {
+          // Not modified: keep the validators and refresh the freshness mark so
+          // the 15-minute sync filter does not refetch every feed again.
+          await discardBody(res)
+          const cached = feedHttpCache.get(source.feed)
+          feedHttpCache.set(source.feed, {
+            etag: cached?.etag,
+            lastModified: cached?.lastModified,
+            lastFetchedAt: Date.now()
+          })
+          return []
+        }
 
-    try {
-      const res = await fetch(source.feed, {
-        headers,
-        signal: controller.signal
-      })
+        if (!res.ok) {
+          await discardBody(res)
+          const cached = feedHttpCache.get(source.feed)
+          const isRateLimited = res.status === 429
+          feedHttpCache.set(source.feed, {
+            etag: cached?.etag,
+            lastModified: cached?.lastModified,
+            // Rate-limited feeds (429) get an extra 15-minute penalty to respect provider quotas
+            lastFetchedAt: Date.now() + (isRateLimited ? 15 * 60 * 1000 : 0)
+          })
+          return []
+        }
 
-      if (res.status === 304) {
-        // Not modified: keep the validators and refresh the freshness mark so
-        // the 15-minute sync filter does not refetch every feed again.
-        const cached = feedHttpCache.get(source.feed)
-        feedHttpCache.set(source.feed, {
-          etag: cached?.etag,
-          lastModified: cached?.lastModified,
-          lastFetchedAt: Date.now()
-        })
-        return []
+        const etag = res.headers.get('etag') || undefined
+        const lastModified = res.headers.get('last-modified') || undefined
+        const contentType = res.headers.get('content-type') || ''
+        const body = await readLimitedBytes(res, MAX_FEED_XML_BYTES, false)
+        const xml = decodeFeedBuffer(body, contentType)
+        const parsed = parseFeedXml(xml, source)
+        feedHttpCache.set(source.feed, { etag, lastModified, lastFetchedAt: Date.now() })
+
+        // Store in memory (persistence is batched by performSyncActiveFeeds: one
+        // storage transaction per sync instead of one per feed).
+        for (const article of parsed) {
+          inMemoryArticles.set(article.id, article)
+        }
+
+        return parsed
       }
-
-      if (!res.ok) {
-        const cached = feedHttpCache.get(source.feed)
-        const isRateLimited = res.status === 429
-        feedHttpCache.set(source.feed, {
-          etag: cached?.etag,
-          lastModified: cached?.lastModified,
-          // Rate-limited feeds (429) get an extra 15-minute penalty to respect provider quotas
-          lastFetchedAt: Date.now() + (isRateLimited ? 15 * 60 * 1000 : 0)
-        })
-        return []
-      }
-
-      const etag = res.headers.get('etag') || undefined
-      const lastModified = res.headers.get('last-modified') || undefined
-      feedHttpCache.set(source.feed, { etag, lastModified, lastFetchedAt: Date.now() })
-
-      const contentType = res.headers.get('content-type') || ''
-      const arrayBuf = await res.arrayBuffer()
-      const xml = decodeFeedBuffer(Buffer.from(arrayBuf), contentType)
-      const parsed = parseFeedXml(xml, source)
-
-      // Store in memory (persistence is batched by performSyncActiveFeeds: one
-      // storage transaction per sync instead of one per feed).
-      for (const article of parsed) {
-        inMemoryArticles.set(article.id, article)
-      }
-
-      return parsed
-    } finally {
-      clearTimeout(timer)
-    }
+    })
   } catch (_err: any) {
     const cached = feedHttpCache.get(source.feed)
     feedHttpCache.set(source.feed, {
@@ -709,29 +872,49 @@ async function fetchSingleFeed(source: FeedSource): Promise<NewsArticle[]> {
 }
 
 // Lazy OpenGraph image fetcher
-async function fetchOgImage(url: string): Promise<string | undefined> {
+export async function fetchOgImage(url: string): Promise<string | undefined> {
   if (ogImageCache.has(url)) return ogImageCache.get(url)
   if (isPrivateNetworkUrl(url)) return undefined
   try {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 4000)
-    const res = await fetch(url, {
+    const page = await fetchWithSafeRedirects(url, {
       headers: { 'User-Agent': USER_AGENT },
-      signal: controller.signal
+      timeoutMs: 4000,
+      consume: async (res, finalUrl) => {
+        if (!res.ok) {
+          await discardBody(res)
+          return undefined
+        }
+        const html = await readLimitedText(res, OG_HTML_LIMIT_BYTES)
+        return { html, finalUrl }
+      }
     })
-    clearTimeout(timer)
-    if (!res.ok) return undefined
-    const html = await readLimitedText(res, OG_HTML_LIMIT_BYTES)
+    if (!page) return undefined
+    const { html, finalUrl } = page
 
     const ogMatch = html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i) ||
                     html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i) ||
                     html.match(/<meta[^>]+name=["']twitter:image["'][^>]+content=["']([^"']+)["']/i)
     if (ogMatch && ogMatch[1]) {
-      let rawImg = ogMatch[1].trim()
+      const rawImg = ogMatch[1].trim().replace(/&amp;/g, '&')
+      if (!rawImg) return undefined
+      let resolved: string
       try {
-        rawImg = new URL(rawImg, url).toString()
-      } catch {}
-      const imgUrl = upgradeImageUrl(rawImg) || rawImg
+        resolved = new URL(rawImg, finalUrl).toString()
+      } catch {
+        return undefined
+      }
+      let imageUrl: URL
+      try {
+        imageUrl = new URL(resolved)
+      } catch {
+        return undefined
+      }
+      // Only public http(s) image URLs are stored; data:, javascript: and
+      // malformed values are dropped instead of falling back to the raw value.
+      if (imageUrl.protocol !== 'http:' && imageUrl.protocol !== 'https:') return undefined
+      if (imageUrl.username || imageUrl.password) return undefined
+      if (isPrivateNetworkUrl(resolved)) return undefined
+      const imgUrl = upgradeImageUrl(resolved) || resolved
       setCapped(ogImageCache, url, imgUrl, OG_IMAGE_CACHE_MAX)
       return imgUrl
     }
@@ -742,10 +925,16 @@ async function fetchOgImage(url: string): Promise<string | undefined> {
 type ErrorParams = Record<string, string | number>
 
 // Discover RSS/Atom feed from website URL
-async function discoverFeedUrl(rawSiteUrl: string): Promise<{ ok: boolean; feeds?: { url: string; title?: string }[]; errorCode?: string; errorParams?: ErrorParams }> {
+export async function discoverFeedUrl(rawSiteUrl: string): Promise<{ ok: boolean; feeds?: { url: string; title?: string }[]; errorCode?: string; errorParams?: ErrorParams }> {
   try {
-    let target = rawSiteUrl.trim()
-    if (!target.startsWith('http://') && !target.startsWith('https://')) {
+    let target = String(rawSiteUrl || '').trim()
+    if (!target) {
+      return { ok: false, errorCode: 'invalid_url', error: 'URL inválida.' }
+    }
+    if (!/^https?:\/\//i.test(target)) {
+      if (/^[a-z][a-z0-9+.-]*:/i.test(target)) {
+        return { ok: false, errorCode: 'invalid_url', error: 'Apenas URLs http/https são permitidas.' }
+      }
       target = 'https://' + target
     }
 
@@ -754,58 +943,69 @@ async function discoverFeedUrl(rawSiteUrl: string): Promise<{ ok: boolean; feeds
       return { ok: false, errorCode: 'private_url' }
     }
 
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 8000)
-
-    const res = await fetch(target, {
+    const main = await fetchWithSafeRedirects(target, {
       headers: { 'User-Agent': USER_AGENT },
-      signal: controller.signal
+      timeoutMs: 8000,
+      consume: async (res, finalUrl) => {
+        if (!res.ok) {
+          await discardBody(res)
+          return { ok: false as const, status: res.status, finalUrl, contentType: '', text: '' }
+        }
+        const contentType = res.headers.get('content-type') || ''
+        const text = await readLimitedText(res, DISCOVERY_HTML_LIMIT_BYTES)
+        return { ok: true as const, status: res.status, finalUrl, contentType, text }
+      }
     })
-    clearTimeout(timer)
 
-    if (!res.ok) {
-      return { ok: false, errorCode: 'source_http_error', errorParams: { status: res.status } }
+    if (!main.ok) {
+      return { ok: false, errorCode: 'source_http_error', errorParams: { status: main.status } }
     }
 
-    const contentType = res.headers.get('content-type') || ''
-    const text = await res.text()
+    const { contentType, text, finalUrl } = main
 
     // If the URL itself is already XML/RSS
     if (contentType.includes('xml') || text.includes('<rss') || text.includes('<feed')) {
       return {
         ok: true,
-        feeds: [{ url: target }]
+        feeds: [{ url: finalUrl, title: 'Feed RSS' }]
       }
     }
 
-    // Extract from HTML <link rel="alternate">
-    const extracted = extractFeedUrlsFromHtml(text, target)
+    // Extract from HTML <link rel="alternate"> and revalidate every candidate
+    // (including DNS) before handing it back to the caller.
+    const extracted = extractFeedUrlsFromHtml(text, finalUrl)
     if (extracted.length > 0) {
-      return {
-        ok: true,
-        feeds: extracted.map((f) => ({ url: f.feedUrl, title: f.title }))
+      const safeFeeds: { url: string; title?: string }[] = []
+      for (const feed of extracted) {
+        const validation = await validateRemoteUrl(feed.feedUrl)
+        if (!validation.ok) continue
+        safeFeeds.push({ url: validation.url, title: feed.title || 'Feed Descoberto' })
+      }
+      if (safeFeeds.length > 0) {
+        return { ok: true, feeds: safeFeeds }
       }
     }
 
     // Try common feed paths
-    const urlObj = new URL(target)
+    const urlObj = new URL(finalUrl)
     for (const commonPath of COMMON_FEED_PATHS) {
       try {
         const testUrl = new URL(commonPath, urlObj.origin).toString()
-        const testCtrl = new AbortController()
-        const testTimer = setTimeout(() => testCtrl.abort(), 3000)
-        const testRes = await fetch(testUrl, {
+        const probeText = await fetchWithSafeRedirects(testUrl, {
           headers: { 'User-Agent': USER_AGENT },
-          signal: testCtrl.signal
-        })
-        clearTimeout(testTimer)
-        if (testRes.ok) {
-          const testText = await testRes.text()
-          if (testText.includes('<rss') || testText.includes('<feed')) {
-            return {
-              ok: true,
-              feeds: [{ url: testUrl }]
+          timeoutMs: 3000,
+          consume: async (testRes) => {
+            if (!testRes.ok) {
+              await discardBody(testRes)
+              return ''
             }
+            return readLimitedText(testRes, DISCOVERY_FEED_PROBE_LIMIT_BYTES)
+          }
+        })
+        if (probeText.includes('<rss') || probeText.includes('<feed')) {
+          return {
+            ok: true,
+            feeds: [{ url: testUrl, title: 'Feed RSS' }]
           }
         }
       } catch {}
@@ -813,6 +1013,14 @@ async function discoverFeedUrl(rawSiteUrl: string): Promise<{ ok: boolean; feeds
 
     return { ok: false, errorCode: 'feed_not_found' }
   } catch (err: any) {
+    if (err instanceof SafeFetchError) {
+      if (err.code === 'private_url') {
+        return { ok: false, errorCode: 'private_url' }
+      }
+      if (err.code === 'invalid_url') {
+        return { ok: false, errorCode: 'invalid_url' }
+      }
+    }
     return {
       ok: false,
       errorCode: 'discovery_failed',

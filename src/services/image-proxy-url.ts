@@ -6,6 +6,19 @@
 // Node runtime worker, which has no access to 'momai:sdk'.
 import sdk from 'momai:sdk'
 import { upgradeImageUrl } from './image-utils'
+import { isPrivateNetworkUrl } from './url-safety.ts'
+
+function isSafeImageUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+    if (!parsed.hostname) return false
+    if (parsed.username || parsed.password) return false
+    return !isPrivateNetworkUrl(rawUrl)
+  } catch {
+    return false
+  }
+}
 
 export interface ProxiedImageOptions {
   /** Keep provider thumbnail dimensions instead of applying the HD upgrader. */
@@ -18,9 +31,9 @@ export function getProxiedImageUrl(
 ): string | undefined {
   if (!rawUrl || typeof rawUrl !== 'string') return undefined
   const candidate = rawUrl.trim()
-  if (!candidate.startsWith('http://') && !candidate.startsWith('https://')) return undefined
+  if (!isSafeImageUrl(candidate)) return undefined
   const prepared = options.skipUpgrade ? candidate : upgradeImageUrl(candidate)
-  if (!prepared) return undefined
+  if (!prepared || !isSafeImageUrl(prepared)) return undefined
   try {
     const proxyUrl = sdk.media?.proxyUrl
     if (typeof proxyUrl === 'function') {

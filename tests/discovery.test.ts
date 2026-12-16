@@ -32,4 +32,13 @@ describe('Feed Discovery', () => {
     expect(feeds[0].feedUrl).toBe('https://site.org/atom.xml')
     expect(feeds[0].type).toBe('atom')
   })
+
+  it('skips private-network alternate links', () => {
+    const html = `
+      <link rel="alternate" type="application/rss+xml" href="http://192.168.0.10/feed.xml" />
+      <link rel="alternate" type="application/atom+xml" href="https://site.org/atom.xml" />
+    `
+    const feeds = extractFeedUrlsFromHtml(html, 'https://site.org')
+    expect(feeds.map((f) => f.feedUrl)).toEqual(['https://site.org/atom.xml'])
+  })
 })

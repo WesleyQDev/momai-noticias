@@ -36,6 +36,18 @@ describe('Feed Parser', () => {
     ).toBe('https://www.infomoney.com.br/wp-content/uploads/2026/09/Bjorn-Reynolds-da-SafeGuard.jpg')
   })
 
+  it('should accept uppercase schemes and reject private or non-web image urls', () => {
+    expect(upgradeImageUrl('HTTPS://example.com/wp-content/uploads/foto-340x191.jpg')).toBe(
+      'HTTPS://example.com/wp-content/uploads/foto.jpg'
+    )
+    expect(upgradeImageUrl('javascript:alert(1)')).toBeUndefined()
+    expect(upgradeImageUrl('data:image/png;base64,AAAA')).toBeUndefined()
+    expect(upgradeImageUrl('http://127.0.0.1/foto.jpg')).toBeUndefined()
+    expect(upgradeImageUrl('http://[::1]/foto.jpg')).toBeUndefined()
+    expect(upgradeImageUrl('http://printer.local/foto.jpg')).toBeUndefined()
+    expect(upgradeImageUrl('https://user:pass@example.com/foto.jpg')).toBeUndefined()
+  })
+
   it('should parse a standard RSS 2.0 feed', () => {
     const rssXml = `<?xml version="1.0" encoding="UTF-8"?>
     <rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/">

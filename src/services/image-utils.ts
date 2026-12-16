@@ -1,5 +1,19 @@
 // src/services/image-utils.ts
 // Intelligent image URL upgrader for news providers and feeds.
+import { isPrivateNetworkUrl } from './url-safety.ts'
+
+function isAllowedImageUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+    if (!parsed.hostname) return false
+    if (parsed.username || parsed.password) return false
+    if (isPrivateNetworkUrl(rawUrl)) return false
+    return true
+  } catch {
+    return false
+  }
+}
 
 /**
  * Detects low-resolution thumbnails from news providers (UOL, BBC, WordPress,
@@ -8,7 +22,8 @@
 export function upgradeImageUrl(rawUrl?: string): string | undefined {
   if (!rawUrl || typeof rawUrl !== 'string') return undefined
   let url = rawUrl.trim()
-  if (!url.startsWith('http://') && !url.startsWith('https://')) return undefined
+  // Parse instead of startsWith so schemes are matched case-insensitively.
+  if (!isAllowedImageUrl(url)) return undefined
 
   // 1. UOL: replace thumbnail dimensions (_v2_142x100, _142x100, _300x200, etc.) with HD 900x506.
   // Partner images (/c/parceiros/) return 403 for 900x506, so use 300x200.
@@ -42,5 +57,5 @@ export function upgradeImageUrl(rawUrl?: string): string | undefined {
     url = url.replace(/-\d{2,4}x\d{2,4}(\.[a-zA-Z0-9]+)$/i, (_match, ext) => ext)
   }
 
-  return url
+  return isAllowedImageUrl(url) ? url : undefined
 }
