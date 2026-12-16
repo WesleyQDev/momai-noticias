@@ -19,15 +19,27 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { OnboardingModal } from '../src/components/OnboardingModal'
 import { DEFAULT_USER_PROFILE } from '../src/services/types'
 import type { FeedSource } from '../src/services/types'
-import { AVAILABLE_LANGUAGES, CANONICAL_TOPICS, TICKER_NEWS_TYPES } from '../src/services/onboarding-options'
 import {
+  AVAILABLE_LANGUAGES,
+  CANONICAL_TOPICS,
+  DEFAULT_TICKER_TYPES,
+  TICKER_NEWS_TYPES
+} from '../src/services/onboarding-options'
+import {
+  appendUniqueMutedKeyword,
   buildCompletedProfile,
+  buildSettingsProfileUpdates,
   countVisibleInterests,
+  createPreferencesDraft,
   filterSourcesByQuery,
   formatCleanDomain,
   formatEditionDate,
+  formatSelectionCount,
+  mergeAvailableSources,
+  removeMutedKeyword,
   resolveInitialInterests,
   resolveInitialLanguages,
+  resolveInitialTickerTypes,
   toggleAllSourcesForLanguage,
   toggleLanguageWithSources,
   toggleTopicSelection
@@ -305,5 +317,135 @@ describe('onboarding-state helpers', () => {
     expect(skipped.mutedKeywords).toEqual(['spoilers'])
     expect(skipped.tickerTypes).toEqual(['quotes'])
     expect(skipped.customSources.map((s) => s.id)).toEqual(['custom-1', 'custom-2'])
+  })
+
+  it('builds the shared preferences draft with locale and language fallbacks', () => {
+    const fromEmptyProfile = createPreferencesDraft({
+      profile: {
+        ...DEFAULT_USER_PROFILE,
+        languages: [],
+        interests: [],
+        followedSources: [],
+        blockedSources: [],
+        mutedKeywords: [],
+        tickerTypes: []
+      },
+      curatedSources,
+      locale: 'en-US'
+    })
+
+    expect(fromEmptyProfile.languages).toEqual(['en-US'])
+    expect(fromEmptyProfile.interests).toEqual(CANONICAL_TOPICS.map((topic) => topic.id))
+    expect(fromEmptyProfile.tickerTypes).toEqual(DEFAULT_TICKER_TYPES)
+    expect(fromEmptyProfile.followedSources).toEqual(['the-verge'])
+    expect(fromEmptyProfile.addedCustomSources).toEqual([])
+
+    const fromExistingProfile = createPreferencesDraft({
+      profile: {
+        ...DEFAULT_USER_PROFILE,
+        languages: ['pt-BR', 'en-US'],
+        followedSources: ['g1-geral', 'the-verge'],
+        blockedSources: ['tecnoblog'],
+        mutedKeywords: ['spoilers'],
+        tickerTypes: ['quotes']
+      },
+      curatedSources,
+      locale: 'pt-BR'
+    })
+
+    expect(fromExistingProfile.languages).toEqual(['pt-BR', 'en-US'])
+    expect(fromExistingProfile.followedSources).toEqual(['g1-geral', 'the-verge'])
+    expect(fromExistingProfile.blockedSources).toEqual(['tecnoblog'])
+    expect(fromExistingProfile.mutedKeywords).toEqual(['spoilers'])
+    expect(fromExistingProfile.tickerTypes).toEqual(['quotes'])
+    expect(resolveInitialTickerTypes(undefined)).toEqual(DEFAULT_TICKER_TYPES)
+  })
+
+  it('settings profile updates reuse guards and omit dead retentionDays state', () => {
+    const draft = createPreferencesDraft({
+      profile: {
+        ...DEFAULT_USER_PROFILE,
+        languages: ['pt-BR', 'en-US'],
+        interests: ['tecnologia', 'geral'],
+        followedSources: ['g1-geral', 'the-verge'],
+        blockedSources: ['tecnoblog'],
+        mutedKeywords: ['spoilers'],
+        tickerTypes: ['quotes'],
+        retentionDays: 7
+      },
+      curatedSources,
+      locale: 'pt-BR'
+    })
+
+    draft.languages = ['pt-BR', 'en-US']
+    const updates = buildSettingsProfileUpdates(draft)
+
+    expect(updates).not.toHaveProperty('retentionDays')
+    expect(Object.keys(updates).sort()).toEqual([
+      'blockedSources',
+      'followedSources',
+      'interests',
+      'languages',
+      'mutedKeywords',
+      'tickerTypes'
+    ])
+    expect(updates).toEqual({
+      languages: ['pt-BR', 'en-US'],
+      interests: ['tecnologia', 'geral'],
+      followedSources: ['g1-geral', 'the-verge'],
+      blockedSources: ['tecnoblog'],
+      mutedKeywords: ['spoilers'],
+      tickerTypes: ['quotes']
+    })
+
+    // Turning off a language also drops curated sources of that language.
+    const withoutEnglish = toggleLanguageWithSources({
+      code: 'en-US',
+      languages: updates.languages || [],
+      followedSources: updates.followedSources || [],
+      curatedSources
+    })
+    expect(withoutEnglish.languages).toEqual(['pt-BR'])
+    expect(withoutEnglish.followedSources).toEqual(['g1-geral'])
+
+    // The last visible topic cannot be turned off even with the implicit geral topic.
+    expect(toggleTopicSelection(['tecnologia', 'geral'], 'tecnologia')).toEqual([
+      'tecnologia',
+      'geral'
+    ])
+  })
+
+  it('merges sources and handles muted keywords/count labels without duplicates', () => {
+    const custom = {
+      id: 'custom-1',
+      title: 'Custom',
+      homepage: 'https://custom.example',
+      feed: 'https://custom.example/rss',
+      language: 'pt-BR',
+      topics: ['geral' as const]
+    }
+    const merged = mergeAvailableSources(
+      curatedSources,
+      [custom],
+      [custom, { ...custom, id: 'custom-2', title: 'Custom 2' }, { ...custom, id: '' }]
+    )
+    expect(merged.map((source) => source.id)).toEqual([
+      'g1-geral',
+      'tecnoblog',
+      'the-verge',
+      'custom-1',
+      'custom-2'
+    ])
+
+    const initial = ['spoilers']
+    expect(appendUniqueMutedKeyword(initial, '  Fofoca ')).toEqual(['spoilers', 'fofoca'])
+    expect(appendUniqueMutedKeyword(initial, 'SPOILERS')).toBe(initial)
+    expect(appendUniqueMutedKeyword(initial, '   ')).toBe(initial)
+    expect(removeMutedKeyword(['spoilers', 'fofoca'], 'spoilers')).toEqual(['fofoca'])
+
+    const translateKey = (key: string, params?: Record<string, unknown>) =>
+      params ? `${key}:${params.count}` : key
+    expect(formatSelectionCount(1, translateKey)).toBe('onboarding.selectedCountOne')
+    expect(formatSelectionCount(3, translateKey)).toBe('onboarding.selectedCount:3')
   })
 })

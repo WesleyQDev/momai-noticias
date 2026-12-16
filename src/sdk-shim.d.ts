@@ -50,9 +50,3 @@ declare module 'momai:sdk' {
   export function getSDK(): MomAISDK
   export function useExtensionVisibility(explicitIsActive?: boolean, extensionId?: string): boolean
 }
-
-declare module '*.png' {
-  const value: string
-  export default value
-}
-
