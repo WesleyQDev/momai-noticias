@@ -13,9 +13,7 @@
     "baseUrl": ".",
     "paths": {
       "momai:sdk": ["./src/sdk-shim.d.ts"],
-      "momai:events": ["./src/events-shim.d.ts"],
-      "momai:api": ["../../momai/apps/momai/src/renderer/src/services/api.ts"],
-      "momai:registry": ["../../momai/apps/momai/src/renderer/src/components/chat/SkillResponseRegistry.ts"]
+      "momai:events": ["./src/events-shim.d.ts"]
     }
   },
   "include": ["src/**/*", "tests/**/*", "runtime.ts", "storage-ipc.ts"]
