@@ -145,6 +145,25 @@ describe('Feed Parser', () => {
     expect(horoscopeArticles[0].canonicalTopics).not.toContain('politica')
   })
 
+  it('represents missing/invalid dates as 0 and clamps future dates to fetch time', () => {
+    const before = Date.now()
+    const missingXml = `<?xml version="1.0"?><rss version="2.0"><channel><title>X</title><item><title>Sem data</title><link>https://example.com/1</link><guid>1</guid></item></channel></rss>`
+    const missing = parseFeedXml(missingXml, { id: 'x', title: 'X', language: 'pt-BR', topics: ['geral'] })
+    expect(missing[0].publishedAt).toBe(0)
+    expect(missing[0].fetchedAt).toBeGreaterThanOrEqual(before)
+
+    const invalidXml = `<?xml version="1.0"?><rss version="2.0"><channel><title>X</title><item><title>Data inválida</title><link>https://example.com/2</link><pubDate>not-a-date</pubDate></item></channel></rss>`
+    const invalid = parseFeedXml(invalidXml, { id: 'x', title: 'X', language: 'pt-BR', topics: ['geral'] })
+    expect(invalid[0].publishedAt).toBe(0)
+
+    const futureDate = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toUTCString()
+    const futureXml = `<?xml version="1.0"?><rss version="2.0"><channel><title>X</title><item><title>Data futura</title><link>https://example.com/3</link><pubDate>${futureDate}</pubDate></item></channel></rss>`
+    const future = parseFeedXml(futureXml, { id: 'x', title: 'X', language: 'pt-BR', topics: ['geral'] })
+    expect(future[0].publishedAt).toBeGreaterThan(0)
+    expect(future[0].publishedAt).toBeLessThanOrEqual(Date.now())
+    expect(future[0].publishedAt).toBe(future[0].fetchedAt)
+  })
+
   it('should extract images from BBC media:thumbnail and health feed enclosures', () => {
     const bbcXml = `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/"><channel><title>BBC</title><item><title>Noticia BBC</title><link>https://bbc.com/1</link><media:thumbnail width="240" height="160" url="https://ichef.bbci.co.uk/ace/ws/240/cpsprodpb/733a/live/bf218cb0.jpg"/></item></channel></rss>`
     const bbcArticles = parseFeedXml(bbcXml, { id: 'bbc-brasil', title: 'BBC', language: 'pt-BR', topics: ['geral'] })

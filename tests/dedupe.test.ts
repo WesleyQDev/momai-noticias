@@ -73,4 +73,56 @@ describe('URL Sanitization and Deduplication', () => {
     const deduped = deduplicateArticles(articles)
     expect(deduped).toHaveLength(1)
   })
+
+  it('keeps distinct long titles that only share the first 60 characters', () => {
+    const sharedPrefix = 'Prefeitura anuncia novo plano municipal para a mobilidade urbana'
+    const articles: NewsArticle[] = [
+      {
+        id: '1',
+        title: `${sharedPrefix} na zona norte`,
+        url: 'https://fonte1.com/mobilidade-norte',
+        summary: 'Resumo 1',
+        publishedAt: Date.now(),
+        categories: [],
+        canonicalTopics: ['geral'],
+        sourceId: 'fonte1',
+        sourceName: 'Fonte 1',
+        language: 'pt-BR'
+      },
+      {
+        id: '2',
+        title: `${sharedPrefix} na zona sul`,
+        url: 'https://fonte1.com/mobilidade-sul',
+        summary: 'Resumo 2',
+        publishedAt: Date.now(),
+        categories: [],
+        canonicalTopics: ['geral'],
+        sourceId: 'fonte1',
+        sourceName: 'Fonte 1',
+        language: 'pt-BR'
+      }
+    ]
+
+    const deduped = deduplicateArticles(articles)
+    expect(deduped.map((a) => a.id)).toEqual(['1', '2'])
+  })
+
+  it('prefers the duplicate with an image when deduplicating by URL', () => {
+    const base: NewsArticle = {
+      id: '1',
+      title: 'Notícia com imagem',
+      url: 'https://site.com/noticia',
+      summary: 'Resumo',
+      publishedAt: Date.now(),
+      categories: [],
+      canonicalTopics: ['geral'],
+      sourceId: 'src1',
+      sourceName: 'Fonte 1',
+      language: 'pt-BR'
+    }
+    const deduped = deduplicateArticles([base, { ...base, id: '2', image: 'https://site.com/img.jpg' }])
+    expect(deduped).toHaveLength(1)
+    expect(deduped[0].id).toBe('2')
+    expect(deduped[0].image).toBe('https://site.com/img.jpg')
+  })
 })

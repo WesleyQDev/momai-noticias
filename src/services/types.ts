@@ -21,6 +21,9 @@ export interface NewsArticle {
   summary: string
   image?: string
   publishedAt: number
+  /** When the worker fetched this item; used to age/prune items whose feed
+   * omitted a usable publication date. */
+  fetchedAt?: number
   categories: string[]
   canonicalTopics: CanonicalTopic[]
   sourceId: string

@@ -81,6 +81,34 @@ function normalizeStr(text: string): string {
     .replace(/[\u0300-\u036f]/g, '')
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+// Match a normalized keyword only when it is bounded by non-alphanumeric
+// characters. Short keywords ("ia", "gol", "f1") must not match inside other
+// words ("diabetes", "algoritmo"), and keywords with symbols ("disney+") are
+// escaped before becoming a RegExp.
+function compileKeyword(normKeyword: string): RegExp {
+  return new RegExp(`(?<![a-z0-9])${escapeRegExp(normKeyword)}(?![a-z0-9])`, 'i')
+}
+
+const TOPIC_PATTERNS: { topic: CanonicalTopic; patterns: RegExp[] }[] = (
+  Object.entries(TOPIC_SYNONYMS) as [CanonicalTopic, string[]][]
+).map(([topic, keywords]) => ({
+  topic,
+  patterns: keywords.map((keyword) => compileKeyword(normalizeStr(keyword)))
+}))
+
+const ALL_KEYWORD_PATTERNS: { topic: CanonicalTopic; pattern: RegExp }[] = TOPIC_PATTERNS.flatMap(
+  ({ topic, patterns }) => patterns.map((pattern) => ({ topic, pattern }))
+)
+
+const ASTROLOGY_OR_LOTTERY_PATTERN =
+  /\b(horoscopo|signo|signos|astrologia|mega-sena|loteria)\b/i
+const SPORTS_MATCH_PATTERN =
+  /\b(futebol|brasileirao|libertadores|serie a|serie b|campeonato|estadio|escalacao|artilheiro|tecnico|gols?)\b/i
+
 export function classifyTextToTopics(
   title: string,
   summary: string,
@@ -104,33 +132,30 @@ export function classifyTextToTopics(
     geral: 0
   }
 
-  // 1. Direct article category matches (highest weight)
+  // 1. Direct article category matches (highest weight). Keywords are matched
+  // as bounded tokens so a category like "Diabetes" cannot match "ia".
   for (const cat of normCats) {
-    for (const [topic, keywords] of Object.entries(TOPIC_SYNONYMS) as [CanonicalTopic, string[]][]) {
-      if (cat === topic || keywords.some((kw) => cat === kw || cat.includes(kw))) {
+    for (const { topic, patterns } of TOPIC_PATTERNS) {
+      if (cat === topic || patterns.some((pattern) => pattern.test(cat))) {
         scores[topic] += 5
       }
     }
   }
 
-  // 2. Title matches (weight = 3) and summary matches (weight = 1)
-  for (const [topic, keywords] of Object.entries(TOPIC_SYNONYMS) as [CanonicalTopic, string[]][]) {
-    for (const kw of keywords) {
-      const normKw = normalizeStr(kw)
-      const regex = new RegExp(`\\b${normKw}\\b`, 'i')
-      if (regex.test(normTitle)) {
-        scores[topic] += 3
-      } else if (regex.test(normSummary)) {
-        scores[topic] += 1
-      }
+  // 2. Title matches (weight = 3) and summary matches (weight = 1), using
+  // patterns compiled once at module load instead of one RegExp per keyword
+  // per article.
+  for (const { topic, pattern } of ALL_KEYWORD_PATTERNS) {
+    if (pattern.test(normTitle)) {
+      scores[topic] += 3
+    } else if (pattern.test(normSummary)) {
+      scores[topic] += 1
     }
   }
 
   // 3. Disambiguation rules
   // Rule A: Astrology/Horoscope/Lottery must never be in Politica or Ciencia
-  const isAstrologyOrLottery = /\b(horoscopo|signo|signos|astrologia|mega-sena|loteria)\b/i.test(
-    `${normTitle} ${normSummary}`
-  )
+  const isAstrologyOrLottery = ASTROLOGY_OR_LOTTERY_PATTERN.test(`${normTitle} ${normSummary}`)
   if (isAstrologyOrLottery) {
     scores.politica = 0
     scores.ciencia = 0
@@ -140,9 +165,7 @@ export function classifyTextToTopics(
   // Rule B: Sports / Soccer championship news must never be tagged as Games
   const isSportsMatch =
     scores.esportes >= 2 ||
-    /\b(futebol|brasileirao|libertadores|serie a|serie b|campeonato|estadio|escalacao|artilheiro|tecnico|gols?)\b/i.test(
-      `${normTitle} ${normSummary} ${normCats.join(' ')}`
-    )
+    SPORTS_MATCH_PATTERN.test(`${normTitle} ${normSummary} ${normCats.join(' ')}`)
   if (isSportsMatch) {
     scores.games = 0
     scores.esportes = Math.max(scores.esportes, 6)

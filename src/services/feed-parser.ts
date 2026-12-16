@@ -193,11 +193,15 @@ export function extractImageFromHtml(htmlStr: string): string | undefined {
   return undefined
 }
 
-function parseDateToTimestamp(rawDate: any): number {
-  if (!rawDate) return Date.now()
+function parseDateToTimestamp(rawDate: any, now = Date.now()): number {
+  // Missing/invalid dates are represented as 0 ("unknown"), never as now:
+  // otherwise the article would keep full freshness forever. Future-dated
+  // entries are clamped to the fetch time so they age normally from ingestion.
+  if (!rawDate) return 0
   const d = new Date(rawDate)
   const time = d.getTime()
-  return isNaN(time) ? Date.now() : time
+  if (!Number.isFinite(time) || time <= 0) return 0
+  return time > now ? now : time
 }
 
 const xmlParser = new XMLParser({
@@ -260,6 +264,7 @@ function buildArticleId(guid: string, sourceId?: string): string {
 export function parseFeedXml(xmlContent: string, source: Partial<FeedSource>): NewsArticle[] {
   if (!xmlContent || typeof xmlContent !== 'string') return []
 
+  const fetchedAt = Date.now()
   const parsed = xmlParser.parse(xmlContent)
   const articles: NewsArticle[] = []
 
@@ -294,7 +299,10 @@ export function parseFeedXml(xmlContent: string, source: Partial<FeedSource>): N
       const rawCategories = item.category ? (Array.isArray(item.category) ? item.category : [item.category]) : []
       const categories = rawCategories.map((c: any) => extractStringValue(c)).filter(Boolean)
 
-      const publishedAt = parseDateToTimestamp(item.pubDate || item['dc:date'] || item.date)
+      const publishedAt = parseDateToTimestamp(
+        item.pubDate || item['dc:date'] || item.date,
+        fetchedAt
+      )
       const guid = extractStringValue(item.guid || url)
 
       const canonicalTopics = classifyTextToTopics(title, summary, categories, source.topics)
@@ -309,6 +317,7 @@ export function parseFeedXml(xmlContent: string, source: Partial<FeedSource>): N
         summary,
         image,
         publishedAt,
+        fetchedAt,
         categories,
         canonicalTopics,
         sourceId: source.id || 'custom',
@@ -352,7 +361,7 @@ export function parseFeedXml(xmlContent: string, source: Partial<FeedSource>): N
       const rawCats = entry.category ? (Array.isArray(entry.category) ? entry.category : [entry.category]) : []
       const categories = rawCats.map((c: any) => extractStringValue(c?.['@_term'] || c?.['@_label'] || c)).filter(Boolean)
 
-      const publishedAt = parseDateToTimestamp(entry.published || entry.updated)
+      const publishedAt = parseDateToTimestamp(entry.published || entry.updated, fetchedAt)
       const guid = extractStringValue(entry.id || url)
 
       const canonicalTopics = classifyTextToTopics(title, summary, categories, source.topics)
@@ -366,6 +375,7 @@ export function parseFeedXml(xmlContent: string, source: Partial<FeedSource>): N
         summary,
         image,
         publishedAt,
+        fetchedAt,
         categories,
         canonicalTopics,
         sourceId: source.id || 'custom',

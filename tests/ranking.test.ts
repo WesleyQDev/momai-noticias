@@ -167,6 +167,39 @@ describe('Ranking and Scoring Engine', () => {
     expect(calculateArticleScore(blockedArticle, profile, new Set(), now)).toBeLessThanOrEqual(0)
   })
 
+  it('ignores empty/whitespace muted keywords and matches muted terms accent-insensitively', () => {
+    const now = Date.now()
+    const blankMuted = makeProfile({ mutedKeywords: ['', '   '] })
+    const article = makeArticle({ title: 'Notícia comum sobre economia', publishedAt: now })
+    expect(calculateArticleScore(article, blankMuted, new Set(), now)).toBeGreaterThan(0)
+
+    const muted = makeProfile({ mutedKeywords: ['  eleição  ', '   '] })
+    const accented = makeArticle({ title: 'Eleicao decide novo cenário politico', publishedAt: now })
+    const unrelated = makeArticle({ title: 'Time vence campeonato regional', publishedAt: now })
+    expect(calculateArticleScore(accented, muted, new Set(), now)).toBe(0)
+    expect(calculateArticleScore(unrelated, muted, new Set(), now)).toBeGreaterThan(0)
+  })
+
+  it('gives missing dates no freshness and clamps future dates to now', () => {
+    const now = 1700000000000
+    const fresh = calculateRecencyScore(now, now)
+    const missing = calculateRecencyScore(0, now)
+    const invalid = calculateRecencyScore(NaN, now)
+    const future = calculateRecencyScore(now + 24 * 60 * 60 * 1000, now)
+
+    expect(missing).toBeLessThan(fresh)
+    expect(invalid).toBe(missing)
+    expect(future).toBeLessThanOrEqual(fresh)
+    expect(future).toBeGreaterThanOrEqual(missing)
+
+    const profile = makeProfile({})
+    const oldMissing = makeArticle({ title: 'Sem data', publishedAt: 0 })
+    const freshArticle = makeArticle({ title: 'Notícia fresca', publishedAt: now })
+    expect(calculateArticleScore(oldMissing, profile, new Set(), now)).toBeLessThan(
+      calculateArticleScore(freshArticle, profile, new Set(), now)
+    )
+  })
+
   it('should enforce diversity by avoiding more than 2 consecutive articles from the same source', () => {
     const articles: NewsArticle[] = [
       { id: '1', title: 'A1', url: 'u1', summary: '', publishedAt: 0, categories: [], canonicalTopics: ['geral'], sourceId: 'srcA', sourceName: 'A', language: 'pt-BR' },
@@ -180,6 +213,22 @@ describe('Ranking and Scoring Engine', () => {
     expect(diversified[1].sourceId).toBe('srcA')
     expect(diversified[2].sourceId).toBe('srcB') // interleaved
     expect(diversified[3].sourceId).toBe('srcA')
+  })
+
+  it('keeps every article exactly once when limiting consecutive sources', () => {
+    const articles = [
+      ...Array.from({ length: 7 }, (_, i) => makeArticle({ id: `a${i}`, url: `https://exemplo.com/a${i}`, sourceId: 'srcA' })),
+      ...Array.from({ length: 3 }, (_, i) => makeArticle({ id: `b${i}`, url: `https://exemplo.com/b${i}`, sourceId: 'srcB' }))
+    ]
+    const diversified = applyDiversityLimit(articles, 2)
+    expect(diversified.map((a) => a.id).sort()).toEqual(articles.map((a) => a.id).sort())
+    let consecutive = 0
+    let previous = ''
+    for (const item of diversified) {
+      consecutive = item.sourceId === previous ? consecutive + 1 : 1
+      previous = item.sourceId
+      expect(consecutive).toBeLessThanOrEqual(2)
+    }
   })
 })
 
@@ -226,6 +275,13 @@ describe('Learned affinities', () => {
 
     expect(decayed.tecnologia).toBeCloseTo(4, 1)
     expect(decayed.tecnoblog).toBeCloseTo(2, 1)
+  })
+
+  it('keeps negative affinities when decaying instead of dropping dislikes', () => {
+    const decayed = decayAffinities({ gostei: 6, odeio: -6 }, 7)
+
+    expect(decayed.gostei).toBeCloseTo(3, 1)
+    expect(decayed.odeio).toBeCloseTo(-3, 1)
   })
 
   it('should keep affinities untouched when no time has passed', () => {
