@@ -62,32 +62,21 @@ export function createIpcNewsStorage({ send, onResponse, timeoutMs = 30000 }: {
     return Object.fromEntries(methods.map((name) => [name, (...args: any[]) => call(prefix + '.' + name, args)]))
   }
 
-  const storageMethods = area('storage', ['get', 'set', 'getMany', 'setMany', 'delete', 'listKeys', 'migrate'])
+  const storageMethods = area('storage', ['get', 'set'])
 
   return {
     storage: {
       get: storageMethods.get as (key: string) => Promise<any>,
       set: async (key: string, value: any, opts?: any) => {
         await call('storage.set', opts === undefined ? [key, value] : [key, value, opts])
-      },
-      getMany: storageMethods.getMany,
-      setMany: storageMethods.setMany,
-      delete: async (key: string, opts?: any) => {
-        await call('storage.delete', opts === undefined ? [key] : [key, opts])
-      },
-      listKeys: storageMethods.listKeys,
-      migrate: storageMethods.migrate
+      }
     },
-    collections: area('collections', ['insert', 'list', 'count', 'search', 'remove', 'clear', 'upsert', 'upsertMany']) as {
-      insert: (collection: string, item: any) => Promise<void>
+    collections: area('collections', ['list', 'remove', 'clear', 'upsert', 'upsertMany']) as {
       list: <T = any>(collection: string, filter?: any) => Promise<T[]>
-      count: (collection: string, filter?: any) => Promise<number>
-      search: (collection: string, query: string) => Promise<any[]>
       remove: (collection: string, filter: any) => Promise<void>
       clear: (collection: string) => Promise<void>
       upsert: (collection: string, filter: any, item: any) => Promise<void>
       upsertMany: (collection: string, items: any[]) => Promise<void>
-    },
-    sessionFiles: area('sessionFiles', ['write', 'read', 'list', 'remove'])
+    }
   }
 }
