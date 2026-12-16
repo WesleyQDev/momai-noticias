@@ -19,6 +19,22 @@ import { SavedArticlesView } from './components/SavedArticlesView'
 import { OnboardingModal } from './components/OnboardingModal'
 import { SourcesSettingsModal } from './components/SourcesSettingsModal'
 import { ArticleReaderView } from './components/ArticleReaderView'
+import { isExtensionEventType } from './services/extension-events'
+import {
+  addSavedArticleIds,
+  applyFeedbackValue,
+  articleKey,
+  isArticleSaved,
+  nextFeedbackValue,
+  prependSavedArticle,
+  removeSavedArticle,
+  removeSavedArticleIds
+} from './services/article-state'
+import {
+  feedRequestKey,
+  isFeedRequestCurrent,
+  normalizeFeedTopic
+} from './services/feed-request'
 
 // Articles can arrive from widgets, session storage, deep links and host
 // events. Never trust their URL or shape: only public http(s) URLs open the
@@ -118,6 +134,7 @@ export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsAct
   const [curatedSources, setCuratedSources] = useState<FeedSource[]>([])
   const [showOnboarding, setShowOnboarding] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
+  const [profileError, setProfileError] = useState<string | null>(null)
 
   const [activeTab, setActiveTab] = useState<string>('paravoce')
   const [savedArticles, setSavedArticles] = useState<SavedArticle[]>([])
@@ -129,17 +146,29 @@ export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsAct
   const [isLoading, setIsLoading] = useState(true)
   const [isRefreshing, setIsRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [feedReady, setFeedReady] = useState(false)
 
-  const searchDebounceRef = useRef<any>(null)
+  const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const refreshInFlightRef = useRef(false)
   // Last feed section visited, so the saved button can toggle back to it.
   const lastFeedTabRef = useRef<string>(DEFAULT_FEED_TAB)
 
-  const initialLoadDone = useRef(false)
   const scrollContainerRef = useRef<HTMLDivElement>(null)
+  const activeTabRef = useRef(activeTab)
+  const searchQueryRef = useRef(searchQuery)
+  const feedbackRef = useRef(feedback)
+  activeTabRef.current = activeTab
+  searchQueryRef.current = searchQuery
+  feedbackRef.current = feedback
+
+  const feedLoadSeqRef = useRef(0)
+  const lastAppliedFeedKeyRef = useRef<string | null>(null)
+  const savingInFlightRef = useRef<Set<string>>(new Set())
+  const feedbackInFlightRef = useRef<Set<string>>(new Set())
 
   // Articles saved from the chat panel or by the assistant arrive through this
-  // event; refresh the list so the saved counter never goes stale.
+  // event; refresh the list so the saved counter never goes stale. The host
+  // sends every event in the hub, so only react to this extension's event.
   const refreshSavedArticles = useCallback(async () => {
     const res = await newsApi.listSavedArticles()
     if (res.ok && Array.isArray(res.articles)) {
@@ -149,8 +178,9 @@ export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsAct
   }, [])
 
   useExtensionEvents({
-    eventType: 'news_article_saved',
-    onEvent: () => {
+    enabled: isPageActive,
+    onEvent: (event) => {
+      if (!isExtensionEventType(event, 'news_article_saved')) return
       void refreshSavedArticles()
     }
   })
@@ -217,9 +247,11 @@ export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsAct
   // 1. Initial Load: Profile, Curated Sources, Saved Articles AND first feed in parallel
   useEffect(() => {
     let isMounted = true
+    const initialFeedKey = feedRequestKey(activeTab, searchQuery)
 
     async function initialize() {
       setIsLoading(true)
+      setProfileError(null)
       try {
         const [profRes, srcRes, savedRes, feedResult] = await Promise.all([
           newsApi.getProfile(),
@@ -229,22 +261,24 @@ export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsAct
         ])
 
         if (!isMounted) return
-        let loadedProfile = DEFAULT_USER_PROFILE
-        if (profRes.ok && profRes.profile) {
-          loadedProfile = profRes.profile
-          setProfile(loadedProfile)
-          if (!loadedProfile.onboardingCompleted) {
+        if (profRes?.ok && profRes.profile) {
+          setProfile(profRes.profile)
+          setProfileError(null)
+          if (!profRes.profile.onboardingCompleted) {
             setShowOnboarding(true)
           }
         } else {
-          setShowOnboarding(true)
+          // A failed read is not proof that the user never onboarded.
+          setProfileError(
+            (profRes as { error?: string } | null | undefined)?.error || t('app.errorLoading')
+          )
         }
 
-        if (srcRes.ok && Array.isArray(srcRes.sources)) {
+        if (srcRes?.ok && Array.isArray(srcRes.sources)) {
           setCuratedSources(srcRes.sources)
         }
 
-        if (savedRes.ok && Array.isArray(savedRes.articles)) {
+        if (savedRes?.ok && Array.isArray(savedRes.articles)) {
           setSavedArticles(savedRes.articles)
           setSavedArticleIds(new Set(savedRes.articles.map((a) => a.id || a.url)))
         }
@@ -261,10 +295,12 @@ export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsAct
         }).catch(() => {})
       } catch (err: any) {
         console.error('[momai-noticias:page] Initialization error:', err)
+        if (isMounted) setError(err?.message || t('app.errorLoading'))
       } finally {
         if (isMounted) {
+          lastAppliedFeedKeyRef.current = initialFeedKey
           setIsLoading(false)
-          initialLoadDone.current = true
+          setFeedReady(true)
         }
       }
     }
@@ -276,60 +312,114 @@ export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsAct
   }, [])
 
   // 2. Load Feed Articles on Tab / Search change (skips first mount)
-  const loadArticles = useCallback(async (topic = activeTab, query = searchQuery) => {
+  const loadArticles = useCallback(async (topic = activeTabRef.current, query = searchQueryRef.current) => {
     if (topic === 'saved') return
     const normalizedTopic = topic === 'geral' ? 'paravoce' : topic
+    const trimmedQuery = query.trim()
+    const seq = ++feedLoadSeqRef.current
 
     setError(null)
     try {
-      if (query.trim()) {
+      if (trimmedQuery) {
         // Busca em todas as notícias do cache, independente da seção ativa.
-        const res = await newsApi.searchNews(query.trim())
-        if (res.ok && Array.isArray(res.articles)) {
+        const res = await newsApi.searchNews(trimmedQuery)
+        if (
+          !isFeedRequestCurrent(
+            seq,
+            feedLoadSeqRef.current,
+            topic,
+            activeTabRef.current,
+            trimmedQuery,
+            searchQueryRef.current
+          )
+        ) {
+          return
+        }
+        if (res?.ok && Array.isArray(res.articles)) {
           setStatic(res.articles, Number(res.total) || res.articles.length)
+        } else {
+          setError(res?.error || t('app.errorLoading'))
         }
       } else {
-        const result = await loadFirstPage({ topic: normalizedTopic !== 'paravoce' ? normalizedTopic : undefined })
+        const result = await loadFirstPage({
+          topic: normalizeFeedTopic(normalizedTopic)
+        })
+        if (
+          !isFeedRequestCurrent(
+            seq,
+            feedLoadSeqRef.current,
+            topic,
+            activeTabRef.current,
+            trimmedQuery,
+            searchQueryRef.current
+          )
+        ) {
+          return
+        }
         if (!result.ok) {
           setError(result.error || t('app.errorLoading'))
         }
       }
     } catch (err: any) {
-      setError(err?.message || t('app.errorLoading'))
+      if (
+        isFeedRequestCurrent(
+          seq,
+          feedLoadSeqRef.current,
+          topic,
+          activeTabRef.current,
+          trimmedQuery,
+          searchQueryRef.current
+        )
+      ) {
+        setError(err?.message || t('app.errorLoading'))
+      }
     }
-  }, [activeTab, searchQuery, loadFirstPage, setStatic, t])
+  }, [loadFirstPage, setStatic, t])
 
   useEffect(() => {
-    if (showOnboarding) return
-    if (!initialLoadDone.current) return // skip first render, initialize handles it
+    if (!feedReady || showOnboarding) return
+    const key = feedRequestKey(activeTab, searchQuery)
+    if (lastAppliedFeedKeyRef.current === key) return
 
     if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current)
 
+    const run = () => {
+      lastAppliedFeedKeyRef.current = key
+      void loadArticles(activeTab, searchQuery)
+    }
+
     if (searchQuery.trim()) {
-      searchDebounceRef.current = setTimeout(() => {
-        loadArticles(activeTab, searchQuery)
-      }, 350)
+      searchDebounceRef.current = setTimeout(run, 350)
     } else {
-      loadArticles(activeTab, '')
+      run()
     }
 
     return () => {
-      if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current)
+      if (searchDebounceRef.current) {
+        clearTimeout(searchDebounceRef.current)
+        searchDebounceRef.current = null
+      }
+      // Any pending search/request from this key becomes stale on change.
+      feedLoadSeqRef.current += 1
     }
-  }, [activeTab, searchQuery, showOnboarding])
+  }, [activeTab, searchQuery, showOnboarding, feedReady, loadArticles])
 
   // 3. Handlers
-  const handleRefresh = async () => {
-    if (activeTab === 'saved' || isRefreshing || syncing || refreshInFlightRef.current) return
+  const runRefresh = async (force = false): Promise<void> => {
+    if (activeTabRef.current === 'saved' || isRefreshing || refreshInFlightRef.current) return
+    if (syncing && !force) return
     refreshInFlightRef.current = true
+    feedLoadSeqRef.current += 1
     setIsRefreshing(true)
     setError(null)
     try {
       await newsApi.refreshFeeds()
-      const normalizedTopic = activeTab === 'geral' ? 'paravoce' : activeTab
+      const normalizedTopic = normalizeFeedTopic(
+        activeTabRef.current === 'geral' ? 'paravoce' : activeTabRef.current
+      )
       const result = await loadFirstPage(
         {
-          topic: normalizedTopic !== 'paravoce' ? normalizedTopic : undefined,
+          topic: normalizedTopic,
           refresh: true,
           seed: String(Date.now())
         },
@@ -339,11 +429,37 @@ export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsAct
         setError(result.error || t('app.errorLoading'))
       }
       scrollFeedToTop(scrollContainerRef.current)
-    } catch (err) {
+    } catch (err: any) {
       console.error('[momai-noticias:page] Refresh error:', err)
+      setError(err?.message || t('app.errorLoading'))
     } finally {
       setIsRefreshing(false)
       refreshInFlightRef.current = false
+    }
+  }
+
+  const handleRefresh = () => runRefresh(false)
+
+  const handleRetryProfile = async () => {
+    setProfileError(null)
+    try {
+      const res = await newsApi.getProfile()
+      if (res?.ok && res.profile) {
+        setProfile(res.profile)
+        setProfileError(null)
+        if (!res.profile.onboardingCompleted) {
+          setShowOnboarding(true)
+        } else {
+          void runRefresh(true)
+        }
+      } else {
+        setProfileError(
+          (res as { error?: string } | null | undefined)?.error || t('app.errorLoading')
+        )
+      }
+    } catch (err: any) {
+      console.error('[momai-noticias:page] Profile retry error:', err)
+      setProfileError(err?.message || t('app.errorLoading'))
     }
   }
 
@@ -361,35 +477,48 @@ export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsAct
   )
 
   // UI-18: stable handler identities let memoized NewsLead/NewsListItem skip
-  // re-rendering on unrelated page updates (e.g. search typing). Logic unchanged.
+  // re-rendering on unrelated page updates (e.g. search typing). Logic is the
+  // hardened save flow from UI-11.
   const handleToggleSave = useCallback(
     async (article: NewsArticle) => {
-      const isSaved = savedArticleIds.has(article.id) || savedArticleIds.has(article.url)
+      const key = articleKey(article)
+      if (savingInFlightRef.current.has(key)) return
+      savingInFlightRef.current.add(key)
       try {
+        const isSaved = isArticleSaved(savedArticleIds, article)
         if (isSaved) {
-          await newsApi.removeSavedArticle(article.id)
-          setSavedArticleIds((prev) => {
-            const next = new Set(prev)
-            next.delete(article.id)
-            next.delete(article.url)
-            return next
-          })
-          setSavedArticles((prev) => prev.filter((a) => a.id !== article.id && a.url !== article.url))
+          const res = await newsApi.removeSavedArticle(article.id)
+          if (res && res.ok === false) {
+            console.error('[momai-noticias:page] Remove saved error:', res)
+            return
+          }
+          setSavedArticleIds((prev) => removeSavedArticleIds(prev, article))
+          setSavedArticles((prev) => removeSavedArticle(prev, article))
         } else {
-          await newsApi.saveArticle(article.id)
-          setSavedArticleIds((prev) => new Set([...prev, article.id, article.url]))
+          const res = await newsApi.saveArticle(article.id)
+          if (res && res.ok === false) {
+            console.error('[momai-noticias:page] Save error:', res)
+            return
+          }
+          setSavedArticleIds((prev) => addSavedArticleIds(prev, article))
           const newSaved: SavedArticle = { ...article, savedAt: Date.now() }
-          setSavedArticles((prev) => [newSaved, ...prev])
-          // Record affinity
-          newsApi.recordInteraction({
-            type: 'save',
-            articleId: article.id,
-            sourceId: article.sourceId,
-            topics: article.canonicalTopics
-          })
+          setSavedArticles((prev) => prependSavedArticle(prev, newSaved, newSaved.savedAt))
+          // Record affinity without letting a failed interaction break the save.
+          try {
+            await newsApi.recordInteraction({
+              type: 'save',
+              articleId: article.id,
+              sourceId: article.sourceId,
+              topics: article.canonicalTopics
+            })
+          } catch (interactionErr) {
+            console.error('[momai-noticias:page] Save interaction error:', interactionErr)
+          }
         }
       } catch (err) {
         console.error('[momai-noticias:page] Save toggle error:', err)
+      } finally {
+        savingInFlightRef.current.delete(key)
       }
     },
     [savedArticleIds]
@@ -397,58 +526,103 @@ export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsAct
 
   const handleArticleClick = useCallback((article: NewsArticle) => {
     setSelectedArticle(article)
-    newsApi.recordInteraction({
-      type: 'click',
-      articleId: article.id,
-      sourceId: article.sourceId,
-      topics: article.canonicalTopics,
-      title: article.title
-    })
+    void (async () => {
+      try {
+        await newsApi.recordInteraction({
+          type: 'click',
+          articleId: article.id,
+          sourceId: article.sourceId,
+          topics: article.canonicalTopics,
+          title: article.title
+        })
+      } catch (err) {
+        console.error('[momai-noticias:page] Click interaction error:', err)
+      }
+    })()
   }, [])
 
   // Like/dislike only shifts how much the feed recommends this kind of material
   // (source, topic and headline terms) — nothing is removed from the list.
   const handleFeedback = useCallback(
     async (article: NewsArticle, type: ArticleFeedback) => {
-      const next: ArticleFeedback | null = feedback[article.id] === type ? null : type
+      const key = articleKey(article)
+      if (feedbackInFlightRef.current.has(key)) return
+      feedbackInFlightRef.current.add(key)
 
-      setFeedback((current) => {
-        const updated = { ...current }
-        if (next) updated[article.id] = next
-        else delete updated[article.id]
-        return updated
-      })
+      const articleId = article.id
+      const previous = feedbackRef.current[articleId] ?? null
+      const next = nextFeedbackValue(previous, type)
+
+      const updateLocalFeedback = (value: ArticleFeedback | null) => {
+        setFeedback((current) => {
+          const updated = applyFeedbackValue(current, articleId, value)
+          feedbackRef.current = updated
+          return updated
+        })
+      }
+
+      updateLocalFeedback(next)
 
       try {
-        await newsApi.setArticleFeedback({
-          articleId: article.id,
+        const res = await newsApi.setArticleFeedback({
+          articleId,
           type: next,
           sourceId: article.sourceId,
           topics: article.canonicalTopics,
           title: article.title
         })
+        if (res && res.ok === false) {
+          console.error('[momai-noticias:page] Feedback error:', res.error)
+          updateLocalFeedback(previous)
+        }
       } catch (err: any) {
         console.error('[momai-noticias:page] Feedback error:', err)
+        updateLocalFeedback(previous)
+      } finally {
+        feedbackInFlightRef.current.delete(key)
       }
     },
-    [feedback]
+    []
   )
 
-  const handleOnboardingComplete = async (newProfile: UserProfile) => {
-    setShowOnboarding(false)
-    const res = await newsApi.updateProfile(newProfile)
-    // Adopt the server profile: it may contain custom sources added during
-    // onboarding that the local snapshot did not have.
-    setProfile(res.ok && res.profile ? res.profile : newProfile)
-    handleRefresh()
+  const handleOnboardingComplete = async (newProfile: UserProfile): Promise<boolean> => {
+    try {
+      const res = await newsApi.updateProfile(newProfile)
+      if (!res?.ok) {
+        console.error('[momai-noticias:page] Onboarding save error:', res)
+        return false
+      }
+      // Adopt the server profile: it may contain custom sources added during
+      // onboarding that the local snapshot did not have.
+      setProfile(res.profile || newProfile)
+      lastAppliedFeedKeyRef.current = feedRequestKey(activeTabRef.current, searchQueryRef.current)
+      setShowOnboarding(false)
+      // Single post-onboarding reload: the tab/search effect is skipped for
+      // the current key, so runRefresh is the only load triggered here.
+      void runRefresh(true)
+      return true
+    } catch (err) {
+      console.error('[momai-noticias:page] Onboarding save error:', err)
+      return false
+    }
   }
 
-  const handleSettingsSave = async (updated: Partial<UserProfile>) => {
-    const res = await newsApi.updateProfile(updated)
-    if (res.ok && res.profile) {
-      setProfile(res.profile)
+  const handleSettingsSave = async (updated: Partial<UserProfile>): Promise<boolean> => {
+    try {
+      const res = await newsApi.updateProfile(updated)
+      if (!res?.ok) {
+        console.error('[momai-noticias:page] Settings save error:', res)
+        return false
+      }
+      if (res.profile) {
+        setProfile(res.profile)
+      }
+      void runRefresh(true)
+      return true
+    } catch (err) {
+      console.error('[momai-noticias:page] Settings save error:', err)
+      return false
     }
-    handleRefresh()
   }
 
   if (showOnboarding) {
@@ -529,7 +703,14 @@ export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsAct
 
       {/* Main Content Area */}
       <main className="flex-1">
-        {error ? (
+        {profileError ? (
+          <div className="flex flex-col items-center justify-center p-8 text-center max-w-md mx-auto mt-8 bg-card border border-border rounded-2xl shadow-xs">
+            <p role="alert" className="text-accent font-semibold mb-4">{profileError}</p>
+            <button onClick={() => void handleRetryProfile()} className={THEME_CLASSES.buttonPrimary}>
+              {t('app.retry')}
+            </button>
+          </div>
+        ) : error ? (
           <div className="flex flex-col items-center justify-center p-8 text-center max-w-md mx-auto mt-8 bg-card border border-border rounded-2xl shadow-xs">
             <p className="text-accent font-semibold mb-4">{error}</p>
             <button onClick={() => loadArticles()} className={THEME_CLASSES.buttonPrimary}>

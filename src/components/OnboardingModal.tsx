@@ -28,7 +28,8 @@ import {
 interface OnboardingModalProps {
   initialProfile: UserProfile
   curatedSources: FeedSource[]
-  onComplete: (profile: UserProfile) => void
+  onComplete: (profile: UserProfile) => void | Promise<boolean | void>
+  onClose?: () => void
   initialStep?: 1 | 2 | 3
 }
 
@@ -76,22 +77,37 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
     t
   })
 
+  const [isSubmitting, setIsSubmitting] = useState(false)
+  const [submitError, setSubmitError] = useState<string | null>(null)
   const editionDate = useMemo(() => formatEditionDate(locale), [locale])
 
-  const handleFinish = (isSkip = false) => {
-    onComplete(
-      buildCompletedProfile({
-        initialProfile,
-        languages: draft.languages,
-        interests: draft.interests,
-        followedSources: draft.followedSources,
-        mutedKeywords: draft.mutedKeywords,
-        tickerTypes: draft.tickerTypes,
-        addedCustomSources: draft.addedCustomSources,
-        curatedSources,
-        isSkip
-      })
-    )
+  const handleFinish = async (isSkip = false) => {
+    if (isSubmitting) return
+    setIsSubmitting(true)
+    setSubmitError(null)
+    try {
+      const result = await onComplete(
+        buildCompletedProfile({
+          initialProfile,
+          languages: draft.languages,
+          interests: draft.interests,
+          followedSources: draft.followedSources,
+          mutedKeywords: draft.mutedKeywords,
+          tickerTypes: draft.tickerTypes,
+          addedCustomSources: draft.addedCustomSources,
+          curatedSources,
+          isSkip
+        })
+      )
+      if (result === false) {
+        setSubmitError(t('app.errorLoading'))
+      }
+    } catch {
+      setSubmitError(t('app.errorLoading'))
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
   }
 
   const visibleInterestCount = countVisibleInterests(draft.interests)
@@ -120,10 +136,11 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
 
             <button
               type="button"
-              onClick={() => handleFinish(true)}
-              className={`shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-medium text-text-muted transition-colors hover:bg-input/50 hover:text-text ${FOCUS_RING_CLASS}`}
+              onClick={() => void handleFinish(true)}
+              disabled={isSubmitting}
+              className={`shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-medium text-text-muted transition-colors hover:bg-input/50 hover:text-text disabled:cursor-not-allowed disabled:opacity-40 ${FOCUS_RING_CLASS}`}
             >
-              {t('onboarding.skip')}
+              {isSubmitting ? '...' : t('onboarding.skip')}
             </button>
           </div>
 
@@ -478,13 +495,22 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
         </div>
       </main>
 
+      {submitError && (
+        <div className="shrink-0 border-t border-border/60 bg-bg px-6 pt-3">
+          <p role="alert" className="mx-auto w-full max-w-2xl text-xs font-medium text-error">
+            {submitError}
+          </p>
+        </div>
+      )}
+
       <footer className="shrink-0 border-t border-border/60 bg-bg">
         <div className="mx-auto flex w-full max-w-2xl items-center justify-between gap-4 px-6 py-4">
           {step > 1 ? (
             <button
               type="button"
               onClick={() => setStep((step - 1) as 1 | 2)}
-              className={`rounded-lg px-3 py-2 text-sm font-medium text-text-muted transition-colors hover:bg-input/50 hover:text-text ${FOCUS_RING_CLASS}`}
+              disabled={isSubmitting}
+              className={`rounded-lg px-3 py-2 text-sm font-medium text-text-muted transition-colors hover:bg-input/50 hover:text-text disabled:cursor-not-allowed disabled:opacity-40 ${FOCUS_RING_CLASS}`}
             >
               {t('onboarding.back')}
             </button>
@@ -503,10 +529,11 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
           ) : (
             <button
               type="button"
-              onClick={() => handleFinish(false)}
-              className={`shrink-0 rounded-xl bg-accent px-5 py-2.5 text-sm font-semibold text-bg transition-all hover:opacity-90 active:scale-95 ${FOCUS_RING_CLASS}`}
+              onClick={() => void handleFinish(false)}
+              disabled={isSubmitting}
+              className={`shrink-0 rounded-xl bg-accent px-5 py-2.5 text-sm font-semibold text-bg transition-all hover:opacity-90 active:scale-95 disabled:cursor-not-allowed disabled:opacity-60 ${FOCUS_RING_CLASS}`}
             >
-              {t('onboarding.finish')}
+              {isSubmitting ? '...' : t('onboarding.finish')}
             </button>
           )}
         </div>

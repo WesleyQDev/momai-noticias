@@ -31,7 +31,7 @@ import {
 interface SourcesSettingsModalProps {
   profile: UserProfile
   curatedSources: FeedSource[]
-  onSave: (updated: Partial<UserProfile>) => void
+  onSave: (updated: Partial<UserProfile>) => void | Promise<boolean | void>
   onResetOnboarding: () => void
   onClose: () => void
 }
@@ -78,13 +78,28 @@ export const SourcesSettingsModal: React.FC<SourcesSettingsModalProps> = ({
     locale,
     t
   })
+  const [isSaving, setIsSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
 
-  const handleSaveAll = () => {
+  const handleSaveAll = async () => {
+    if (isSaving) return
     // Send only the fields this screen owns. The full profile (and its custom
     // sources) is merged on the server, so a snapshot older than a source just
     // added here cannot erase it.
-    onSave(buildSettingsProfileUpdates(draft))
-    onClose()
+    setIsSaving(true)
+    setSaveError(null)
+    try {
+      const result = await onSave(buildSettingsProfileUpdates(draft))
+      if (result === false) {
+        setSaveError(t('app.errorLoading'))
+        return
+      }
+      onClose()
+    } catch {
+      setSaveError(t('app.errorLoading'))
+    } finally {
+      setIsSaving(false)
+    }
   }
 
   const handleTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -448,21 +463,29 @@ export const SourcesSettingsModal: React.FC<SourcesSettingsModalProps> = ({
         )}
       </main>
 
+      {saveError && (
+        <p role="alert" className="px-4 pt-3 text-xs font-medium text-error">
+          {saveError}
+        </p>
+      )}
+
       {/* Footer */}
       <footer className="p-4 border-t border-border flex items-center justify-end gap-3 bg-card shrink-0">
         <button
           type="button"
           onClick={onClose}
-          className={`${THEME_CLASSES.buttonSecondary} ${FOCUS_RING_CLASS}`}
+          disabled={isSaving}
+          className={`${THEME_CLASSES.buttonSecondary} ${FOCUS_RING_CLASS} disabled:cursor-not-allowed disabled:opacity-40`}
         >
           {t('settings.cancel')}
         </button>
         <button
           type="button"
-          onClick={handleSaveAll}
-          className={`bg-text text-bg font-semibold px-5 py-2 rounded-lg text-xs transition-opacity hover:opacity-90 shadow-xs ${FOCUS_RING_CLASS}`}
+          onClick={() => void handleSaveAll()}
+          disabled={isSaving}
+          className={`bg-text text-bg font-semibold px-5 py-2 rounded-lg text-xs transition-opacity hover:opacity-90 shadow-xs disabled:cursor-not-allowed disabled:opacity-60 ${FOCUS_RING_CLASS}`}
         >
-          {t('settings.saveChanges')}
+          {isSaving ? '...' : t('settings.saveChanges')}
         </button>
       </footer>
     </div>

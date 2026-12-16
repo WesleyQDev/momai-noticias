@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useExtensionEvents } from 'momai:events'
 import { newsApi } from '../services/api'
 import { LruCache } from '../services/lru-cache'
+import { isExtensionEventType } from '../services/extension-events'
 import type { NewsArticle } from '../services/types'
 
 export const FEED_PAGE_SIZE = 15
@@ -57,10 +58,12 @@ export function useFeedPagination(options?: { isActive?: boolean }) {
     }
   }, [])
 
-  // Listen to background feed batch updates to progressively render new news
+  // Listen to background feed batch updates to progressively render new news.
+  // The host delivers every event in the hub, so filter by eventType here.
   useExtensionEvents({
-    eventType: 'news_feed_updated',
-    onEvent: () => {
+    enabled: isActive,
+    onEvent: (event) => {
+      if (!isExtensionEventType(event, 'news_feed_updated')) return
       if (!isActive) return
       if (pageRef.current === 1 && !loadingRef.current) {
         clearSyncTimer()
@@ -86,7 +89,14 @@ export function useFeedPagination(options?: { isActive?: boolean }) {
     }, SYNC_REFETCH_DELAY_MS)
   }, [clearSyncTimer, isActive])
 
-  useEffect(() => clearSyncTimer, [clearSyncTimer])
+  useEffect(() => {
+    return () => {
+      clearSyncTimer()
+      // Invalidate any in-flight request and release loading state on unmount.
+      requestSeqRef.current += 1
+      loadingRef.current = false
+    }
+  }, [clearSyncTimer])
 
   const goToPage = useCallback(
     async (targetPage: number, options: { silent?: boolean; refresh?: boolean; seed?: string } = {}): Promise<PageResult> => {
@@ -94,9 +104,14 @@ export function useFeedPagination(options?: { isActive?: boolean }) {
       const topicKey = paramsRef.current.topic || 'paravoce'
       const pageKey = `${topicKey}:${pageNumber}`
       const isRefresh = Boolean(options.refresh || paramsRef.current.refresh)
+      // Every request gets its own monotonic token; the latest one owns the
+      // visible state and loading flags.
+      const seq = ++requestSeqRef.current
 
       const cachedPage = options.silent || isRefresh ? undefined : pageCacheRef.current.get(pageKey)
       if (cachedPage && cachedPage.length > 0) {
+        loadingRef.current = false
+        setIsLoadingPage(false)
         pageRef.current = pageNumber
         setPage(pageNumber)
         setArticles(cachedPage)
@@ -105,7 +120,7 @@ export function useFeedPagination(options?: { isActive?: boolean }) {
 
       loadingRef.current = true
       if (!options.silent) setIsLoadingPage(true)
-      const seq = requestSeqRef.current
+      else setIsLoadingPage(false)
 
       try {
         const refreshSeed = options.seed || paramsRef.current.seed || (isRefresh ? String(Date.now()) : undefined)
@@ -119,11 +134,11 @@ export function useFeedPagination(options?: { isActive?: boolean }) {
           seed: refreshSeed
         })
         if (seq !== requestSeqRef.current) return { ok: true }
-        if (!res.ok || !Array.isArray(res.articles)) {
-          return { ok: false, error: res.error }
+        if (!res || !res.ok || !Array.isArray(res.articles)) {
+          setSyncing(false)
+          return { ok: false, error: res?.error }
         }
 
-        const isNewSession = !cursorRef.current
         cursorRef.current = res.cursor || cursorRef.current
         const servedPage = Math.floor((Number(res.offset) || 0) / FEED_PAGE_SIZE) + 1
         const servedKey = `${topicKey}:${servedPage}`
@@ -151,18 +166,23 @@ export function useFeedPagination(options?: { isActive?: boolean }) {
         setTotal(Number(res.total) || res.articles.length)
         const stillSyncing = Boolean((res as { syncing?: boolean }).syncing)
         setSyncing(stillSyncing)
-        if (stillSyncing) scheduleSyncRefetch()
+        if (stillSyncing) {
+          scheduleSyncRefetch()
+        } else {
+          clearSyncTimer()
+        }
         return { ok: true }
       } catch (err: any) {
+        if (seq === requestSeqRef.current) setSyncing(false)
         return { ok: false, error: err?.message || String(err) }
       } finally {
         if (seq === requestSeqRef.current) {
           loadingRef.current = false
-          if (!options.silent) setIsLoadingPage(false)
+          setIsLoadingPage(false)
         }
       }
     },
-    [scheduleSyncRefetch]
+    [clearSyncTimer, scheduleSyncRefetch]
   )
 
   useEffect(() => {
@@ -173,6 +193,8 @@ export function useFeedPagination(options?: { isActive?: boolean }) {
     async (params: FeedParams = {}, options: { force?: boolean } = {}): Promise<PageResult> => {
       paramsRef.current = params
       requestSeqRef.current += 1
+      loadingRef.current = false
+      setIsLoadingPage(false)
       clearSyncTimer()
       syncAttemptsRef.current = 0
       setSyncing(false)
@@ -194,7 +216,8 @@ export function useFeedPagination(options?: { isActive?: boolean }) {
         setPage(1)
         setArticles(cachedTopic.articles)
         setTotal(cachedTopic.total)
-        // Revalidate silently in background to keep fresh
+        // Revalidate silently in background to keep fresh. The silent request
+        // owns its own token and clears loadingRef when it settles.
         void goToPage(1, { silent: true })
         return { ok: true }
       }
@@ -210,6 +233,8 @@ export function useFeedPagination(options?: { isActive?: boolean }) {
   const setStatic = useCallback(
     (list: NewsArticle[], listTotal?: number) => {
       requestSeqRef.current += 1
+      loadingRef.current = false
+      setIsLoadingPage(false)
       clearSyncTimer()
       cursorRef.current = ''
       syncAttemptsRef.current = 0
