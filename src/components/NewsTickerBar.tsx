@@ -71,7 +71,53 @@ export const NewsTickerBar = memo(function NewsTickerBar({
     baseItems = [...baseItems, ...baseItems, ...baseItems, ...baseItems]
   }
 
-  const renderItem = (item: TickerItem, keyPrefix: string, idx: number) => {
+  // Inner content shared by the interactive track and its aria-hidden
+  // duplicate. The duplicate renders plain spans (UI-18): no second set of
+  // focusable buttons or click handlers is mounted just for the loop copy,
+  // while identical classes keep both tracks the same width.
+  const renderItemContent = (item: TickerItem) =>
+    item.type === 'quote' ? (
+      <>
+        <span className="font-black tracking-wider text-text-muted text-[10px] uppercase">
+          {item.label}
+        </span>
+        <span className="font-semibold text-text">
+          {item.value}
+        </span>
+        {item.direction === 'up' && (
+          <span className="text-success font-bold text-[10px]">▲</span>
+        )}
+        {item.direction === 'down' && (
+          <span className="text-error font-bold text-[10px]">▼</span>
+        )}
+      </>
+    ) : (
+      <>
+        {/* Category Prefix without boxed highlight */}
+        {item.type === 'poll' && (
+          <span className="font-black text-text-muted text-[10px] uppercase tracking-wider shrink-0">
+            {t('app.ticker.poll') || 'PESQUISA'} •
+          </span>
+        )}
+        {item.type === 'urgent_news' && (
+          <span className="font-black text-error text-[10px] uppercase tracking-wider shrink-0">
+            {t('app.ticker.urgent') || 'URGENTE'} •
+          </span>
+        )}
+        {item.type === 'headline' && (
+          <span className="font-bold text-text-muted text-[10px] uppercase tracking-wider shrink-0">
+            {t('app.ticker.headline') || 'DESTAQUE'} •
+          </span>
+        )}
+
+        {/* Title / Headline text */}
+        <span className="truncate max-w-[380px] sm:max-w-[460px] md:max-w-[560px]">
+          {item.text}
+        </span>
+      </>
+    )
+
+  const renderItem = (item: TickerItem, keyPrefix: string, idx: number, interactive = true) => {
     const isClickable = Boolean(item.article && onArticleClick)
 
     return (
@@ -86,26 +132,21 @@ export const NewsTickerBar = memo(function NewsTickerBar({
 
         {/* Item content */}
         {item.type === 'quote' ? (
-          <button
-            type="button"
-            onClick={() => onQuoteClick?.(item.label)}
-            className="inline-flex items-center gap-2 font-mono text-[11px] px-2 py-0.5 rounded-md border-0 outline-none focus:outline-none focus-visible:outline-none focus:ring-0 transition-colors duration-150 cursor-pointer hover:bg-card/70 active:opacity-80"
-            title={t('app.ticker.quoteTitle', { quote: item.label }) || `${item.label}: ${item.value}`}
-          >
-            <span className="font-black tracking-wider text-text-muted text-[10px] uppercase">
-              {item.label}
+          interactive ? (
+            <button
+              type="button"
+              onClick={() => onQuoteClick?.(item.label)}
+              className="inline-flex items-center gap-2 font-mono text-[11px] px-2 py-0.5 rounded-md border-0 outline-none focus:outline-none focus-visible:outline-none focus:ring-0 transition-colors duration-150 cursor-pointer hover:bg-card/70 active:opacity-80"
+              title={t('app.ticker.quoteTitle', { quote: item.label }) || `${item.label}: ${item.value}`}
+            >
+              {renderItemContent(item)}
+            </button>
+          ) : (
+            <span className="inline-flex items-center gap-2 font-mono text-[11px] px-2 py-0.5 rounded-md">
+              {renderItemContent(item)}
             </span>
-            <span className="font-semibold text-text">
-              {item.value}
-            </span>
-            {item.direction === 'up' && (
-              <span className="text-success font-bold text-[10px]">▲</span>
-            )}
-            {item.direction === 'down' && (
-              <span className="text-error font-bold text-[10px]">▼</span>
-            )}
-          </button>
-        ) : (
+          )
+        ) : interactive ? (
           <button
             type="button"
             onClick={() => {
@@ -121,28 +162,16 @@ export const NewsTickerBar = memo(function NewsTickerBar({
             }`}
             title={item.text}
           >
-            {/* Category Prefix without boxed highlight */}
-            {item.type === 'poll' && (
-              <span className="font-black text-text-muted text-[10px] uppercase tracking-wider shrink-0">
-                {t('app.ticker.poll') || 'PESQUISA'} •
-              </span>
-            )}
-            {item.type === 'urgent_news' && (
-              <span className="font-black text-error text-[10px] uppercase tracking-wider shrink-0">
-                {t('app.ticker.urgent') || 'URGENTE'} •
-              </span>
-            )}
-            {item.type === 'headline' && (
-              <span className="font-bold text-text-muted text-[10px] uppercase tracking-wider shrink-0">
-                {t('app.ticker.headline') || 'DESTAQUE'} •
-              </span>
-            )}
-
-            {/* Title / Headline text */}
-            <span className="truncate max-w-[380px] sm:max-w-[460px] md:max-w-[560px]">
-              {item.text}
-            </span>
+            {renderItemContent(item)}
           </button>
+        ) : (
+          <span
+            className={`inline-flex items-center gap-1.5 text-left text-[11px] font-semibold tracking-wide uppercase px-2 py-0.5 rounded-md ${
+              isClickable ? 'text-text' : 'text-text/90'
+            }`}
+          >
+            {renderItemContent(item)}
+          </span>
         )}
       </div>
     )
@@ -191,13 +220,15 @@ export const NewsTickerBar = memo(function NewsTickerBar({
       <div className="pointer-events-none absolute left-0 top-0 bottom-0 w-12 bg-gradient-to-r from-sidebar to-transparent z-10" />
       <div className="pointer-events-none absolute right-0 top-0 bottom-0 w-12 bg-gradient-to-l from-sidebar to-transparent z-10" />
 
-      {/* Scrolling twin tracks for seamless loop and perfect hardware compositing */}
+      {/* Scrolling twin tracks for seamless loop and perfect hardware compositing.
+          The aria-hidden duplicate is presentational only (plain spans, no
+          focusable/clickable clones), halving the interactive ticker DOM. */}
       <div className="flex w-max shrink-0 items-center">
         <div className="flex shrink-0 w-max items-center animate-ticker-marquee will-change-transform">
           {baseItems.map((item, idx) => renderItem(item, 'track-1', idx))}
         </div>
         <div className="flex shrink-0 w-max items-center animate-ticker-marquee will-change-transform" aria-hidden="true">
-          {baseItems.map((item, idx) => renderItem(item, 'track-2', idx))}
+          {baseItems.map((item, idx) => renderItem(item, 'track-2', idx, false))}
         </div>
       </div>
     </div>
