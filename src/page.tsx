@@ -19,6 +19,40 @@ import { OnboardingModal } from './components/OnboardingModal'
 import { SourcesSettingsModal } from './components/SourcesSettingsModal'
 import { ArticleReaderView } from './components/ArticleReaderView'
 
+const PENDING_ARTICLE_KEY = 'momai_noticias_pending_article'
+
+export function clearPendingArticle(storage?: Pick<Storage, 'removeItem'>): void {
+  try {
+    ;(storage || sessionStorage).removeItem(PENDING_ARTICLE_KEY)
+  } catch {}
+}
+
+export function consumePendingArticle(
+  storage?: Pick<Storage, 'getItem' | 'removeItem'>
+): NewsArticle | null {
+  try {
+    const target = storage || sessionStorage
+    const stored = target.getItem(PENDING_ARTICLE_KEY)
+    if (!stored) return null
+    target.removeItem(PENDING_ARTICLE_KEY)
+    const parsed = JSON.parse(stored) as NewsArticle
+    if (parsed && (parsed.id || parsed.url || parsed.title)) return parsed
+  } catch (err) {
+    console.error('[momai-noticias:page] Failed to parse pending article:', err)
+  }
+  return null
+}
+
+export function openArticleFromDeepLink(
+  detail: { article?: NewsArticle } | undefined,
+  open: (article: NewsArticle) => void
+): boolean {
+  clearPendingArticle()
+  if (!detail?.article) return false
+  open(detail.article)
+  return true
+}
+
 export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsActive }) => {
   const isPageActive = useExtensionVisibility(propIsActive, 'momai-noticias')
   const { t } = useExtensionLocale()
@@ -87,6 +121,7 @@ export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsAct
         customEv.detail?.path === '/extensions/momai-noticias' ||
         customEv.detail?.extensionId === 'momai-noticias'
       ) {
+        clearPendingArticle()
         if (customEv.detail?.state?.article) {
           setSelectedArticle(customEv.detail.state.article)
           setShowSettings(false)
@@ -104,19 +139,11 @@ export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsAct
   // Check pending article in sessionStorage or CustomEvent (e.g. from widgets or direct links)
   useEffect(() => {
     const checkPendingArticle = () => {
-      try {
-        const stored = sessionStorage.getItem('momai_noticias_pending_article')
-        if (stored) {
-          sessionStorage.removeItem('momai_noticias_pending_article')
-          const parsed = JSON.parse(stored) as NewsArticle
-          if (parsed && (parsed.id || parsed.url || parsed.title)) {
-            setSelectedArticle(parsed)
-            setShowSettings(false)
-            setShowOnboarding(false)
-          }
-        }
-      } catch (err) {
-        console.error('[momai-noticias:page] Failed to parse pending article:', err)
+      const pending = consumePendingArticle()
+      if (pending) {
+        setSelectedArticle(pending)
+        setShowSettings(false)
+        setShowOnboarding(false)
       }
     }
 
@@ -124,11 +151,11 @@ export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsAct
 
     const handleOpenArticle = (e: Event) => {
       const customEv = e as CustomEvent<{ article?: NewsArticle }>
-      if (customEv.detail?.article) {
-        setSelectedArticle(customEv.detail.article)
+      openArticleFromDeepLink(customEv.detail, (article) => {
+        setSelectedArticle(article)
         setShowSettings(false)
         setShowOnboarding(false)
-      }
+      })
     }
 
     window.addEventListener('momai_noticias_open_article', handleOpenArticle)

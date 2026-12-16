@@ -10,6 +10,45 @@ import StoryCard from './components/StoryCard'
 import type { HeadlineRow } from './services/headlineItems'
 import type { NewsArticle } from '../services/types'
 
+export interface WidgetActionDetail {
+  actionId?: string
+  instanceId?: string
+  widgetId?: string
+}
+
+interface WidgetTarget {
+  instanceId?: string
+  widgetId?: string
+}
+
+const HEADLINES_WIDGET_IDS = new Set(['headlines', 'momai-noticias-headlines-widget'])
+
+function sameWidgetId(left: string, right: string): boolean {
+  return left === right || (HEADLINES_WIDGET_IDS.has(left) && HEADLINES_WIDGET_IDS.has(right))
+}
+
+/**
+ * A widget action may carry both the target instance and widget ids. Every
+ * identifier present must match this widget, so a generic `headlines` action
+ * can never open the wrong instance of the widget.
+ */
+export function matchesHeadlineWidgetAction(
+  detail: WidgetActionDetail | undefined,
+  target: WidgetTarget
+): boolean {
+  if (!detail || detail.actionId !== 'view_news') return false
+  const checks: boolean[] = []
+
+  if (detail.instanceId) {
+    checks.push(Boolean(target.instanceId) && detail.instanceId === target.instanceId)
+  }
+  if (detail.widgetId) {
+    checks.push(Boolean(target.widgetId) && sameWidgetId(detail.widgetId, target.widgetId as string))
+  }
+
+  return checks.length === 0 || checks.every(Boolean)
+}
+
 export function openStoryInApp(story: HeadlineRow): void {
   const article: NewsArticle = story.article || {
     id: story.id,
@@ -27,7 +66,6 @@ export function openStoryInApp(story: HeadlineRow): void {
 
   try {
     sessionStorage.setItem('momai_noticias_pending_article', JSON.stringify(article))
-    sessionStorage.setItem('momai_noticias_last_active_story', JSON.stringify(article))
   } catch {}
 
   window.dispatchEvent(new CustomEvent('momai_noticias_open_article', { detail: { article } }))
@@ -49,33 +87,11 @@ export default function NoticiasHeadlinesWidget({
   const { ref, mode, thumbWidth } = useWidgetLayout()
 
   useEffect(() => {
-    if (story) {
-      try {
-        const article = story.article || story
-        sessionStorage.setItem('momai_noticias_last_active_story', JSON.stringify(article))
-      } catch {}
-    }
-  }, [story])
-
-  useEffect(() => {
     const handleWidgetAction = (e: Event) => {
-      const customEv = e as CustomEvent<{
-        actionId?: string
-        instanceId?: string
-        widgetId?: string
-      }>
-      const matchAction = customEv.detail?.actionId === 'view_news'
-      const matchInstance =
-        !customEv.detail?.instanceId || customEv.detail.instanceId === instanceId
-      const matchWidget =
-        !customEv.detail?.widgetId ||
-        customEv.detail.widgetId === widgetId ||
-        customEv.detail.widgetId === 'headlines' ||
-        customEv.detail.widgetId === 'momai-noticias-headlines-widget'
-
-      if (matchAction && (matchInstance || matchWidget) && story) {
-        openStoryInApp(story)
-      }
+      const customEv = e as CustomEvent<WidgetActionDetail>
+      if (!story) return
+      if (!matchesHeadlineWidgetAction(customEv.detail, { instanceId, widgetId })) return
+      openStoryInApp(story)
     }
 
     window.addEventListener('momai_widget_action', handleWidgetAction)
@@ -86,9 +102,9 @@ export default function NoticiasHeadlinesWidget({
 
   return (
     <div ref={ref} className="w-full h-full min-h-0 overflow-hidden">
-      {loading ? (
+      {loading && !story ? (
         <WidgetLoading message={t('widget.headlines.loading')} />
-      ) : error ? (
+      ) : error && !story ? (
         <WidgetState title={t('widget.headlines.title')} message={t('widget.headlines.error')} />
       ) : story ? (
         <StoryCard
