@@ -1,11 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useExtensionEvents } from 'momai:events'
 import { newsApi } from '../services/api'
+import { LruCache } from '../services/lru-cache'
 import type { NewsArticle } from '../services/types'
 
 export const FEED_PAGE_SIZE = 15
 const SYNC_REFETCH_DELAY_MS = 2500
 const MAX_SYNC_REFETCHES = 4
+
+// UI-18: bound the in-session caches. Evicted topics simply refetch on the
+// next visit (a fresh session cursor), and evicted pages refetch by offset.
+export const MAX_TOPIC_CACHE_ENTRIES = 4
+export const MAX_PAGE_CACHE_ENTRIES = 20
+// One-shot lists (search results via setStatic) are never paged in the UI, so
+// cap what is kept in state; 30 matches the search_news runtime limit.
+export const MAX_STATIC_ARTICLES = 30
 
 export interface FeedParams {
   topic?: string
@@ -30,8 +39,8 @@ export function useFeedPagination(options?: { isActive?: boolean }) {
 
   const cursorRef = useRef('')
   const paramsRef = useRef<FeedParams>({})
-  const topicCacheRef = useRef<Map<string, { articles: NewsArticle[]; total: number; cursor: string }>>(new Map())
-  const pageCacheRef = useRef<Map<string, NewsArticle[]>>(new Map())
+  const topicCacheRef = useRef(new LruCache<string, { articles: NewsArticle[]; total: number; cursor: string }>(MAX_TOPIC_CACHE_ENTRIES))
+  const pageCacheRef = useRef(new LruCache<string, NewsArticle[]>(MAX_PAGE_CACHE_ENTRIES))
   const requestSeqRef = useRef(0)
   const loadingRef = useRef(false)
   const pageRef = useRef(1)
@@ -121,11 +130,19 @@ export function useFeedPagination(options?: { isActive?: boolean }) {
 
         pageCacheRef.current.set(servedKey, res.articles)
         if (servedPage === 1) {
-          topicCacheRef.current.set(topicKey, {
+          const evictedTopics = topicCacheRef.current.set(topicKey, {
             articles: res.articles,
             total: Number(res.total) || res.articles.length,
             cursor: cursorRef.current
           })
+          // Keep the caches coherent: pages of an evicted topic must not
+          // resurrect its first page through the page cache on the next visit.
+          for (const evictedTopic of evictedTopics) {
+            if (evictedTopic === topicKey) continue
+            pageCacheRef.current.deleteWhere(
+              (key) => key === evictedTopic || key.startsWith(`${evictedTopic}:`)
+            )
+          }
         }
 
         pageRef.current = servedPage
@@ -163,9 +180,9 @@ export function useFeedPagination(options?: { isActive?: boolean }) {
       const topicKey = params.topic || 'paravoce'
       if (options.force || params.refresh) {
         topicCacheRef.current.delete(topicKey)
-        for (const key of [...pageCacheRef.current.keys()]) {
-          if (key === topicKey || key.startsWith(`${topicKey}:`)) pageCacheRef.current.delete(key)
-        }
+        pageCacheRef.current.deleteWhere(
+          (key) => key === topicKey || key.startsWith(`${topicKey}:`)
+        )
         cursorRef.current = ''
         setTotal(0)
         return goToPage(1, { refresh: true, seed: params.seed || String(Date.now()) })
@@ -198,7 +215,7 @@ export function useFeedPagination(options?: { isActive?: boolean }) {
       syncAttemptsRef.current = 0
       pageRef.current = 1
       setPage(1)
-      setArticles(list)
+      setArticles(list.length > MAX_STATIC_ARTICLES ? list.slice(0, MAX_STATIC_ARTICLES) : list)
       setTotal(Number(listTotal) || list.length)
       setSyncing(false)
     },
