@@ -1,6 +1,6 @@
 // src/components/NewsTickerBar.tsx
 // Faixa de cotações de mercado e notícias urgentes/pesquisas em letreiro contínuo
-import React, { useEffect, useState, useCallback, useRef } from 'react'
+import React, { memo, useEffect, useState, useCallback, useRef } from 'react'
 import { newsApi } from '../services/api'
 import { useExtensionLocale } from '../services/i18n'
 import type { TickerItem, NewsArticle } from '../services/types'
@@ -11,11 +11,14 @@ interface NewsTickerBarProps {
   isRefreshing?: boolean
 }
 
-export const NewsTickerBar: React.FC<NewsTickerBarProps> = ({
+// UI-18: memoized so header re-renders (e.g. each search keystroke) do not
+// rebuild the ticker item lists; its own 5-minute refresh still re-renders
+// through internal state.
+export const NewsTickerBar = memo(function NewsTickerBar({
   onArticleClick,
   onQuoteClick,
   isRefreshing
-}) => {
+}: NewsTickerBarProps) {
   const { t } = useExtensionLocale()
   const [items, setItems] = useState<TickerItem[]>([])
   const [isLoading, setIsLoading] = useState(true)
@@ -199,6 +202,6 @@ export const NewsTickerBar: React.FC<NewsTickerBarProps> = ({
       </div>
     </div>
   )
-}
+})
 
 export default NewsTickerBar

@@ -284,37 +284,42 @@ export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsAct
     [goToPage, page, t]
   )
 
-  const handleToggleSave = async (article: NewsArticle) => {
-    const isSaved = savedArticleIds.has(article.id) || savedArticleIds.has(article.url)
-    try {
-      if (isSaved) {
-        await newsApi.removeSavedArticle(article.id)
-        setSavedArticleIds((prev) => {
-          const next = new Set(prev)
-          next.delete(article.id)
-          next.delete(article.url)
-          return next
-        })
-        setSavedArticles((prev) => prev.filter((a) => a.id !== article.id && a.url !== article.url))
-      } else {
-        await newsApi.saveArticle(article.id)
-        setSavedArticleIds((prev) => new Set([...prev, article.id, article.url]))
-        const newSaved: SavedArticle = { ...article, savedAt: Date.now() }
-        setSavedArticles((prev) => [newSaved, ...prev])
-        // Record affinity
-        newsApi.recordInteraction({
-          type: 'save',
-          articleId: article.id,
-          sourceId: article.sourceId,
-          topics: article.canonicalTopics
-        })
+  // UI-18: stable handler identities let memoized NewsLead/NewsListItem skip
+  // re-rendering on unrelated page updates (e.g. search typing). Logic unchanged.
+  const handleToggleSave = useCallback(
+    async (article: NewsArticle) => {
+      const isSaved = savedArticleIds.has(article.id) || savedArticleIds.has(article.url)
+      try {
+        if (isSaved) {
+          await newsApi.removeSavedArticle(article.id)
+          setSavedArticleIds((prev) => {
+            const next = new Set(prev)
+            next.delete(article.id)
+            next.delete(article.url)
+            return next
+          })
+          setSavedArticles((prev) => prev.filter((a) => a.id !== article.id && a.url !== article.url))
+        } else {
+          await newsApi.saveArticle(article.id)
+          setSavedArticleIds((prev) => new Set([...prev, article.id, article.url]))
+          const newSaved: SavedArticle = { ...article, savedAt: Date.now() }
+          setSavedArticles((prev) => [newSaved, ...prev])
+          // Record affinity
+          newsApi.recordInteraction({
+            type: 'save',
+            articleId: article.id,
+            sourceId: article.sourceId,
+            topics: article.canonicalTopics
+          })
+        }
+      } catch (err) {
+        console.error('[momai-noticias:page] Save toggle error:', err)
       }
-    } catch (err) {
-      console.error('[momai-noticias:page] Save toggle error:', err)
-    }
-  }
+    },
+    [savedArticleIds]
+  )
 
-  const handleArticleClick = (article: NewsArticle) => {
+  const handleArticleClick = useCallback((article: NewsArticle) => {
     setSelectedArticle(article)
     newsApi.recordInteraction({
       type: 'click',
@@ -323,7 +328,7 @@ export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsAct
       topics: article.canonicalTopics,
       title: article.title
     })
-  }
+  }, [])
 
   // Like/dislike only shifts how much the feed recommends this kind of material
   // (source, topic and headline terms) — nothing is removed from the list.
@@ -421,7 +426,7 @@ export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsAct
     scrollFeedToTop(scrollContainerRef.current)
   }
 
-  const handleQuoteClick = (quoteLabel: string) => {
+  const handleQuoteClick = useCallback((quoteLabel: string) => {
     const termMap: Record<string, string> = {
       DÓLAR: 'Dólar',
       DOLAR: 'Dólar',
@@ -435,7 +440,7 @@ export const NewsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsAct
     setActiveTab('economia')
     setSearchQuery(searchTerm)
     scrollFeedToTop(scrollContainerRef.current)
-  }
+  }, [])
 
   return (
     <div ref={scrollContainerRef} className={THEME_CLASSES.container}>

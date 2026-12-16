@@ -1,5 +1,5 @@
 // src/components/SavedArticlesView.tsx
-import React, { useState } from 'react'
+import React, { memo, useState } from 'react'
 import type { SavedArticle, NewsArticle } from '../services/types'
 import { NewsListItem } from './NewsListItem'
 import { useExtensionLocale } from '../services/i18n'
@@ -16,11 +16,13 @@ interface SavedArticlesViewProps {
   onArticleClick: (article: NewsArticle) => void
 }
 
-export const SavedArticlesView: React.FC<SavedArticlesViewProps> = ({
+// UI-18: memoized so unrelated page re-renders (e.g. search typing while on
+// the saved tab) do not reconcile the whole saved list.
+export const SavedArticlesView = memo(function SavedArticlesView({
   articles,
   onRemoveSaved,
   onArticleClick
-}) => {
+}: SavedArticlesViewProps) {
   const { t } = useExtensionLocale()
   const [visibleCount, setVisibleCount] = useState(SAVED_ARTICLES_PAGE_SIZE)
 
@@ -71,4 +73,4 @@ export const SavedArticlesView: React.FC<SavedArticlesViewProps> = ({
       )}
     </div>
   )
-}
+})

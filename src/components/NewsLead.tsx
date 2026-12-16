@@ -1,6 +1,6 @@
 // src/components/NewsLead.tsx
 // Manchete principal: imagem grande à esquerda, texto editorial à direita.
-import React, { useState, useEffect } from 'react'
+import React, { memo, useCallback, useState, useEffect } from 'react'
 import type { ArticleFeedback, NewsArticle } from '../services/types'
 import { useExtensionLocale, formatRelativeTime } from '../services/i18n'
 import sdk from 'momai:sdk'
@@ -16,14 +16,16 @@ interface NewsLeadProps {
   onArticleClick: (article: NewsArticle) => void
 }
 
-export const NewsLead: React.FC<NewsLeadProps> = ({
+// UI-18: memoized so feed re-renders that do not change this item's props
+// (e.g. each search keystroke in NewsFeed) skip reconciling the lead block.
+export const NewsLead = memo(function NewsLead({
   article,
   isSaved,
   feedback = null,
   onFeedback,
   onToggleSave,
   onArticleClick
-}) => {
+}: NewsLeadProps) {
   const { t } = useExtensionLocale()
   const [copied, setCopied] = useState(false)
   const [currentImage, setCurrentImage] = useState(article.image)
@@ -40,7 +42,7 @@ export const NewsLead: React.FC<NewsLeadProps> = ({
     }
   }, [article.id, article.image])
 
-  const handleImageError = () => {
+  const handleImageError = useCallback(() => {
     // If an upgraded UOL/HD image returns 403/404, fallback to the 142x100 thumbnail before giving up
     if (currentImage && /_v2_(900x506|300x200)/.test(currentImage)) {
       const fallback = currentImage.replace(/_v2_(900x506|300x200)/, '_v2_142x100')
@@ -51,34 +53,48 @@ export const NewsLead: React.FC<NewsLeadProps> = ({
       }
     }
     setImageError(true)
-  }
+  }, [currentImage])
 
-  const handleCopy = (event: React.MouseEvent) => {
-    event.stopPropagation()
-    if (!article.url) return
-    navigator.clipboard.writeText(article.url)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
-  }
+  const handleCopy = useCallback(
+    (event: React.MouseEvent) => {
+      event.stopPropagation()
+      if (!article.url) return
+      navigator.clipboard.writeText(article.url)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    },
+    [article.url]
+  )
 
-  const handleSave = (event: React.MouseEvent) => {
-    event.stopPropagation()
-    onToggleSave(article)
-  }
+  const handleSave = useCallback(
+    (event: React.MouseEvent) => {
+      event.stopPropagation()
+      onToggleSave(article)
+    },
+    [article, onToggleSave]
+  )
 
-  const handleShare = (event: React.MouseEvent) => {
-    event.stopPropagation()
-    sdk.share?.open({
-      title: article.title,
-      text: article.summary || article.title,
-      url: article.url
-    })
-  }
+  const handleShare = useCallback(
+    (event: React.MouseEvent) => {
+      event.stopPropagation()
+      sdk.share?.open({
+        title: article.title,
+        text: article.summary || article.title,
+        url: article.url
+      })
+    },
+    [article]
+  )
 
-  const handleFeedback = (event: React.MouseEvent, type: ArticleFeedback) => {
-    event.stopPropagation()
-    onFeedback?.(article, type)
-  }
+  const handleFeedback = useCallback(
+    (event: React.MouseEvent, type: ArticleFeedback) => {
+      event.stopPropagation()
+      onFeedback?.(article, type)
+    },
+    [article, onFeedback]
+  )
+
+  const handleClick = useCallback(() => onArticleClick(article), [article, onArticleClick])
 
   const topic = article.canonicalTopics?.[0] || 'geral'
   // currentImage stays raw for the UOL dimension fallback above; only the
@@ -89,9 +105,14 @@ export const NewsLead: React.FC<NewsLeadProps> = ({
   })
   const hasImage = Boolean(proxiedImageUrl) && !imageError
 
+  const handleImageLoad = useCallback(() => {
+    if (proxiedImageUrl) markImageCached(proxiedImageUrl)
+    setImageLoaded(true)
+  }, [proxiedImageUrl])
+
   return (
     <article
-      onClick={() => onArticleClick(article)}
+      onClick={handleClick}
       className={`group cursor-pointer ${hasImage ? 'grid grid-cols-1 sm:grid-cols-2 gap-6 sm:gap-8' : 'block'} pb-2`}
     >
       {hasImage && (
@@ -100,10 +121,7 @@ export const NewsLead: React.FC<NewsLeadProps> = ({
             src={proxiedImageUrl}
             alt={article.title}
             onError={handleImageError}
-            onLoad={() => {
-              if (proxiedImageUrl) markImageCached(proxiedImageUrl)
-              setImageLoaded(true)
-            }}
+            onLoad={handleImageLoad}
             className={`w-full h-full object-cover transition-opacity duration-300 ${
               imageLoaded ? 'opacity-100' : 'opacity-0'
             }`}
@@ -188,4 +206,4 @@ export const NewsLead: React.FC<NewsLeadProps> = ({
       </div>
     </article>
   )
-}
+})
