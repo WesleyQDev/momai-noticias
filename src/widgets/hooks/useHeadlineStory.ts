@@ -13,6 +13,18 @@ interface HeadlineStoryState {
   story: HeadlineRow | null
 }
 
+interface InternalHeadlineStoryState extends HeadlineStoryState {
+  scope: string
+}
+
+function scopeKey(key: string, topic: string): string {
+  return `${key}\u0000${topic}`
+}
+
+function buildSeed(key: string, topic: string): string {
+  return `${key}:${topic}:${new Date().toISOString().slice(0, 10)}`
+}
+
 /**
  * Keeps one story on display and swaps it for a new one whenever this
  * instance becomes the visible item of its group (generic `widget_activated`
@@ -27,75 +39,132 @@ export function useHeadlineStory(
 ): HeadlineStoryState {
   const key = instanceId || widgetId || 'headlines'
   const activeTopic = topic || ''
-  const [story, setStory] = useState<HeadlineRow | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
+  const scope = scopeKey(key, activeTopic)
+
+  const [state, setState] = useState<InternalHeadlineStoryState>({
+    scope,
+    story: null,
+    loading: true,
+    error: ''
+  })
 
   const queueRef = useRef<HeadlineRow[]>([])
+  const storyRef = useRef<HeadlineRow | null>(null)
   const storyIdRef = useRef<string | null>(null)
   const requestRef = useRef(0)
+  const epochRef = useRef(0)
+  const queueVersionRef = useRef(0)
+  const activeAdvancesRef = useRef(0)
+  const scopeRef = useRef(scope)
   const topicRef = useRef(activeTopic)
-  const seedRef = useRef(`${key}:${activeTopic}:${new Date().toISOString().slice(0, 10)}`)
+  const seedRef = useRef(buildSeed(key, activeTopic))
 
-  const fillQueue = useCallback(async () => {
-    const rows = orderStoriesByPhoto(
-      await fetchHeadlineStories(BATCH_SIZE, activeTopic || undefined, seedRef.current),
-      seedRef.current
-    )
-    queueRef.current = rows
-    return rows
-  }, [activeTopic, key])
+  const fetchQueue = useCallback(async (): Promise<HeadlineRow[]> => {
+    const topic = topicRef.current
+    const seed = seedRef.current
+    const rows = await fetchHeadlineStories(BATCH_SIZE, topic || undefined, seed)
+    return orderStoriesByPhoto(rows, seed)
+  }, [])
 
   const advance = useCallback(async () => {
     const requestId = requestRef.current + 1
     requestRef.current = requestId
+    const epoch = epochRef.current
+    const requestScope = scopeRef.current
+    activeAdvancesRef.current += 1
+
     try {
       let pick = pickNextStory(queueRef.current, storyIdRef.current)
       if (!pick.story) {
-        pick = pickNextStory(await fillQueue(), storyIdRef.current)
+        const rows = await fetchQueue()
+        if (requestId !== requestRef.current || epoch !== epochRef.current) return
+        pick = pickNextStory(rows, storyIdRef.current)
       }
-      if (requestId !== requestRef.current) return
+      if (requestId !== requestRef.current || epoch !== epochRef.current) return
+
       queueRef.current = pick.remaining
+      queueVersionRef.current += 1
+
       if (pick.story) {
         storyIdRef.current = pick.story.id
-        setStory(pick.story)
+        storyRef.current = pick.story
       }
-      setLoading(false)
-      setError('')
+      setState({
+        scope: requestScope,
+        story: storyRef.current,
+        loading: false,
+        error: ''
+      })
     } catch (err) {
-      if (requestId !== requestRef.current) return
-      setLoading(false)
-      setError(err instanceof Error ? err.message : 'Load failed.')
+      if (requestId !== requestRef.current || epoch !== epochRef.current) return
+      if (storyRef.current) {
+        // Transient failure: keep the valid story already on screen and log it.
+        console.error('[momai-noticias:widget] Failed to advance headline story:', err)
+        setState({
+          scope: requestScope,
+          story: storyRef.current,
+          loading: false,
+          error: ''
+        })
+        return
+      }
+      setState({
+        scope: requestScope,
+        story: null,
+        loading: false,
+        error: err instanceof Error ? err.message : 'Load failed.'
+      })
+    } finally {
+      activeAdvancesRef.current = Math.max(0, activeAdvancesRef.current - 1)
     }
-  }, [fillQueue])
+  }, [fetchQueue])
 
+  // Single lifecycle effect for both key and topic: reset synchronously and
+  // start exactly one advance per change instead of racing two effects.
   useEffect(() => {
-    void advance()
-  }, [advance])
-
-  // A topic change from the customize flow restarts the queue so the widget
-  // immediately reflects the new filter instead of draining old stories.
-  useEffect(() => {
-    if (topicRef.current === activeTopic) return
+    epochRef.current += 1
+    requestRef.current += 1
+    scopeRef.current = scope
     topicRef.current = activeTopic
-    seedRef.current = `${key}:${activeTopic}:${new Date().toISOString().slice(0, 10)}`
+    seedRef.current = buildSeed(key, activeTopic)
     queueRef.current = []
+    queueVersionRef.current += 1
+    storyRef.current = null
     storyIdRef.current = null
-    setStory(null)
-    setLoading(true)
-    setError('')
+    setState({
+      scope,
+      story: null,
+      loading: true,
+      error: ''
+    })
     void advance()
-  }, [activeTopic, advance, key])
+  }, [activeTopic, advance, key, scope])
 
   useEffect(() => {
     const timer = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return
-      void fillQueue().catch(() => {
-        // Background refresh only: the story on screen stays untouched.
-      })
+      if (activeAdvancesRef.current > 0) return
+
+      const epoch = epochRef.current
+      const request = requestRef.current
+      const version = queueVersionRef.current
+      void (async () => {
+        try {
+          const rows = await fetchQueue()
+          if (epoch !== epochRef.current) return
+          if (request !== requestRef.current) return
+          if (version !== queueVersionRef.current) return
+          if (activeAdvancesRef.current > 0) return
+          queueRef.current = rows
+          queueVersionRef.current += 1
+        } catch (err) {
+          // Background refresh only: the story on screen stays untouched.
+          console.error('[momai-noticias:widget] Failed to refresh headline queue:', err)
+        }
+      })()
     }, QUEUE_REFRESH_MS)
     return () => clearInterval(timer)
-  }, [fillQueue])
+  }, [fetchQueue])
 
   const handleEvent = useCallback(
     (event: any) => {
@@ -109,5 +178,10 @@ export function useHeadlineStory(
   )
   useExtensionEvents({ onEvent: handleEvent })
 
-  return { loading, error, story }
+  const current =
+    state.scope === scope
+      ? state
+      : { scope, story: null, loading: true, error: '' }
+
+  return { loading: current.loading, error: current.error, story: current.story }
 }
