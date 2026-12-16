@@ -8,6 +8,7 @@ import { ChatBriefingCard } from './components/ChatBriefingCard'
 import { newsApi } from './services/api'
 import { useExtensionLocale, formatRelativeTime } from './services/i18n'
 import { THEME_CLASSES } from './services/theme'
+import { safeArticleUrl } from './services/safe-url'
 import type { NewsArticle } from './services/types'
 
 // Register rich cards for chat structured responses
@@ -67,24 +68,27 @@ export default function MomAINoticiasPanel() {
         </p>
       ) : (
         <div className="flex flex-col gap-2">
-          {topHeadlines.map((art) => (
-            <a
-              key={art.id || art.url}
-              href={art.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="group block p-2 rounded-lg bg-card hover:bg-input border border-border transition-colors"
-            >
-              <h4 className="font-semibold text-text transition-transform duration-200 group-hover:translate-x-1 line-clamp-2 leading-snug">
-                {art.title}
-              </h4>
-              <div className="flex items-center gap-1.5 mt-1 text-[10px] text-text-muted">
-                <span className="text-accent">{art.sourceName}</span>
-                <span>•</span>
-                <span>{formatRelativeTime(art.publishedAt, t)}</span>
-              </div>
-            </a>
-          ))}
+          {topHeadlines.map((art) => {
+            const safeUrl = safeArticleUrl(art.url)
+            return (
+              <a
+                key={art.id || art.url}
+                href={safeUrl ?? undefined}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="group block p-2 rounded-lg bg-card hover:bg-input border border-border transition-colors"
+              >
+                <h4 className="font-semibold text-text transition-transform duration-200 group-hover:translate-x-1 line-clamp-2 leading-snug">
+                  {art.title}
+                </h4>
+                <div className="flex items-center gap-1.5 mt-1 text-[10px] text-text-muted">
+                  <span className="text-accent">{art.sourceName}</span>
+                  <span>•</span>
+                  <span>{formatRelativeTime(art.publishedAt, t)}</span>
+                </div>
+              </a>
+            )
+          })}
         </div>
       )}
 

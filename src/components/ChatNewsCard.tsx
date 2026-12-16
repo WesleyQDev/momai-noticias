@@ -5,6 +5,7 @@ import { useExtensionLocale, formatRelativeTime } from '../services/i18n'
 import { navigateTo } from '../registry-bridge'
 import { THEME_CLASSES } from '../services/theme'
 import { getProxiedImageUrl } from '../services/image-proxy-url'
+import { safeArticleUrl } from '../services/safe-url'
 import sdk from 'momai:sdk'
 
 export const ChatNewsCard: React.FC<{ data?: { articles?: NewsArticle[]; query?: string; total?: number } }> = ({ data }) => {
@@ -37,10 +38,11 @@ export const ChatNewsCard: React.FC<{ data?: { articles?: NewsArticle[]; query?:
           const imageUrl = getProxiedImageUrl(art.image)
           const imageKey = art.id || art.url
           const showImage = Boolean(imageUrl) && !brokenImageKeys.has(imageKey)
+          const safeUrl = safeArticleUrl(art.url)
           return (
           <a
             key={art.id || art.url}
-            href={art.url}
+            href={safeUrl ?? undefined}
             target="_blank"
             rel="noopener noreferrer"
             className="group flex items-start gap-2.5 p-2 rounded-lg bg-sidebar hover:bg-input transition-colors"
@@ -79,10 +81,11 @@ export const ChatNewsCard: React.FC<{ data?: { articles?: NewsArticle[]; query?:
               onClick={(e) => {
                 e.preventDefault()
                 e.stopPropagation()
+                if (!safeUrl) return
                 sdk.share?.open({
                   title: art.title,
                   text: art.summary || art.title,
-                  url: art.url
+                  url: safeUrl
                 })
               }}
               title={t('app.share')}

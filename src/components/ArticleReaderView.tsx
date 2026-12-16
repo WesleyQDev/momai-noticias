@@ -3,6 +3,7 @@ import type { ArticleFeedback, NewsArticle } from '../services/types'
 import { useExtensionLocale } from '../services/i18n'
 import { THEME_CLASSES } from '../services/theme'
 import { newsApi } from '../services/api'
+import { safeArticleUrl } from '../services/safe-url'
 import sdk from 'momai:sdk'
 
 interface ArticleReaderViewProps {
@@ -16,6 +17,11 @@ interface ArticleReaderViewProps {
 
 type EmbedStatus = 'checking' | 'embeddable' | 'blocked'
 
+export const EMBED_CHECK_TIMEOUT_MS = 8000
+// The article is third-party content: keep only what is needed to render it.
+// No popups, forms, downloads, presentation APIs or host permissions.
+export const EMBED_IFRAME_SANDBOX = 'allow-same-origin allow-scripts'
+
 export const ArticleReaderView: React.FC<ArticleReaderViewProps> = ({
   article,
   isSaved = false,
@@ -25,10 +31,11 @@ export const ArticleReaderView: React.FC<ArticleReaderViewProps> = ({
   onBack
 }) => {
   const { t } = useExtensionLocale()
+  const safeUrl = safeArticleUrl(article.url)
   const [copied, setCopied] = useState(false)
   const [isLoadingIframe, setIsLoadingIframe] = useState(true)
   const [iframeKey, setIframeKey] = useState(0)
-  const [embedStatus, setEmbedStatus] = useState<EmbedStatus>(() => (article.url ? 'embeddable' : 'blocked'))
+  const [embedStatus, setEmbedStatus] = useState<EmbedStatus>(() => (safeUrl ? 'checking' : 'blocked'))
   const iframeRef = useRef<HTMLIFrameElement>(null)
 
   // Escape key handler to go back
@@ -42,15 +49,17 @@ export const ArticleReaderView: React.FC<ArticleReaderViewProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [onBack])
 
-  // In MomAI (Electron), the host main process automatically strips X-Frame-Options
-  // and frame-ancestors headers on subFrame requests, so articles render directly
-  // inside the in-app iframe. We verify if the URL exists and is not a private IP.
+  // The iframe is only mounted after the worker confirms the site allows
+  // framing. While the check runs the reader stays on "checking"; errors,
+  // timeouts and non-http(s)/private URLs are treated as blocked.
   useEffect(() => {
     let alive = true
+    let settled = false
     setIsLoadingIframe(true)
     setIframeKey(0)
 
-    if (!article.url) {
+    const targetUrl = safeArticleUrl(article.url)
+    if (!targetUrl) {
       setEmbedStatus('blocked')
       setIsLoadingIframe(false)
       return () => {
@@ -58,58 +67,76 @@ export const ArticleReaderView: React.FC<ArticleReaderViewProps> = ({
       }
     }
 
-    setEmbedStatus('embeddable')
+    setEmbedStatus('checking')
+
+    const timer = setTimeout(() => {
+      if (!alive || settled) return
+      settled = true
+      setEmbedStatus('blocked')
+      setIsLoadingIframe(false)
+    }, EMBED_CHECK_TIMEOUT_MS)
 
     newsApi
-      .checkArticleEmbed(article.url)
+      .checkArticleEmbed(targetUrl)
       .then((res) => {
-        if (!alive) return
-        if (res.ok && res.embeddable === false) {
+        if (!alive || settled) return
+        settled = true
+        clearTimeout(timer)
+        if (res && res.ok && res.embeddable === true) {
+          setEmbedStatus('embeddable')
+        } else {
           setEmbedStatus('blocked')
+          setIsLoadingIframe(false)
         }
       })
       .catch(() => {
-        // Fallback: stay embeddable
+        if (!alive || settled) return
+        settled = true
+        clearTimeout(timer)
+        setEmbedStatus('blocked')
+        setIsLoadingIframe(false)
       })
 
     return () => {
       alive = false
+      clearTimeout(timer)
     }
   }, [article.url])
 
   const handleCopyLink = () => {
-    if (article.url) {
-      navigator.clipboard.writeText(article.url)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
-    }
+    if (!safeUrl) return
+    navigator.clipboard.writeText(safeUrl)
+    setCopied(true)
+    setTimeout(() => setCopied(false), 2000)
   }
 
   const handleShare = () => {
+    if (!safeUrl) return
     sdk.share?.open({
       title: article.title,
       text: article.summary || article.title,
-      url: article.url
+      url: safeUrl
     })
   }
 
   const handleOpenExternal = () => {
-    if (article.url) {
-      window.open(article.url, '_blank', 'noopener,noreferrer')
-    }
+    if (!safeUrl) return
+    window.open(safeUrl, '_blank', 'noopener,noreferrer')
   }
 
   const handleReload = () => {
+    if (!safeUrl || embedStatus !== 'embeddable') return
     setIsLoadingIframe(true)
     setIframeKey((k) => k + 1)
   }
 
   let domain = article.sourceName
-  try {
-    if (article.url) {
-      domain = new URL(article.url).hostname.replace(/^www\./, '')
-    }
-  } catch {}
+  if (safeUrl) {
+    try {
+      domain = new URL(safeUrl).hostname.replace(/^www\./, '')
+    } catch {}
+  }
+  const isHttps = safeUrl ? new URL(safeUrl).protocol === 'https:' : false
 
 
   return (
@@ -141,7 +168,9 @@ export const ArticleReaderView: React.FC<ArticleReaderViewProps> = ({
         {/* Center: Address / Page Title pill */}
         <div className="flex-1 max-w-xl flex items-center justify-center min-w-0">
           <div className="w-full bg-sidebar border border-border/80 rounded-xl px-3 py-1.5 flex items-center gap-2 text-xs min-w-0">
-            <span className="text-accent text-[11px] shrink-0">🔒</span>
+            {isHttps && (
+              <span className="text-accent text-[11px] shrink-0" aria-hidden="true">🔒</span>
+            )}
             <span className="font-semibold text-text truncate">
               {article.title}
             </span>
@@ -234,23 +263,31 @@ export const ArticleReaderView: React.FC<ArticleReaderViewProps> = ({
           <p className="text-xs text-text-muted max-w-md mb-5">
             {t('app.embedBlockedDesc', { site: domain })}
           </p>
-          <button onClick={handleOpenExternal} className={`${THEME_CLASSES.buttonPrimary} text-xs`}>
-            {t('app.openInBrowser')}
-          </button>
+          {safeUrl && (
+            <button onClick={handleOpenExternal} className={`${THEME_CLASSES.buttonPrimary} text-xs`}>
+              {t('app.openInBrowser')}
+            </button>
+          )}
         </div>
       ) : (
         /* Direct In-App Live Article Viewer */
         <div className="flex-1 w-full h-full relative bg-card">
-          <iframe
-            key={iframeKey}
-            ref={iframeRef}
-            src={article.url}
-            title={article.title}
-            onLoad={() => setIsLoadingIframe(false)}
-            className="w-full h-full border-0"
-            allow="autoplay; fullscreen; picture-in-picture; clipboard-read; clipboard-write; encrypted-media; gyroscope; accelerometer; web-share"
-            sandbox="allow-same-origin allow-scripts allow-popups allow-forms allow-presentation allow-downloads"
-          />
+          {safeUrl && (
+            <iframe
+              key={iframeKey}
+              ref={iframeRef}
+              src={safeUrl}
+              title={article.title}
+              onLoad={() => setIsLoadingIframe(false)}
+              onError={() => {
+                setIsLoadingIframe(false)
+                setEmbedStatus('blocked')
+              }}
+              className="w-full h-full border-0"
+              referrerPolicy="no-referrer"
+              sandbox={EMBED_IFRAME_SANDBOX}
+            />
+          )}
         </div>
       )}
     </div>

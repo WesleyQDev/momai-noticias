@@ -16,6 +16,7 @@ import { extractInterestTerms } from './src/services/interest-terms.ts'
 import { classifyTextToTopics } from './src/services/categories.ts'
 import { resolveUserProfile, mergeCustomSources } from './src/services/profile.ts'
 import { isPrivateNetworkUrl } from './src/services/url-safety.ts'
+import { safeArticleUrl } from './src/services/safe-url.ts'
 import { fetchMarketQuotes, extractTickerArticles, buildTickerFeed } from './src/services/market-ticker.ts'
 import type { NewsArticle, FeedSource, UserProfile, CanonicalTopic, SavedArticle } from './src/services/types.ts'
 
@@ -1121,25 +1122,106 @@ async function executeTool(toolName: string, args: Record<string, any> = {}): Pr
       return discoverFeedUrl(url)
     }
 
-    // Used by the in-app reader before embedding a page.
-    // In MomAI (Electron), the host main process automatically strips X-Frame-Options
-    // and CSP frame-ancestors headers on all subFrame requests (apps/momai/src/main/index.ts).
-    // External websites are therefore embeddable directly in the in-app reader iframe.
-    // We only block internal/private addresses to prevent SSRF.
+    // Used by the in-app reader before embedding a page. Inspect the target's
+    // framing headers (X-Frame-Options / CSP frame-ancestors) with the same
+    // public-URL guard used by the rest of the worker, following redirects
+    // manually so a hop cannot reach a private address. Fail closed: network
+    // errors, timeouts and redirect loops leave the embed blocked.
     case 'check_article_embed': {
       const url = String(args?.url || '').trim()
       if (!url) return { ok: false, error: 'URL obrigatória.' }
 
-      const cached = embedPolicyCache.get(url)
-      if (cached) return { ok: true, ...cached }
-
-      // Internal addresses must not be fetched (or framed) by the reader.
-      if (isPrivateNetworkUrl(url)) {
-        return { ok: true, embeddable: false, reason: 'private_network' }
+      const safeUrl = safeArticleUrl(url)
+      if (!safeUrl) {
+        return {
+          ok: true,
+          embeddable: false,
+          reason: isPrivateNetworkUrl(url) ? 'private_network' : 'invalid_url'
+        }
       }
 
-      const policy = { embeddable: true }
-      setCapped(embedPolicyCache, url, policy, EMBED_POLICY_CACHE_MAX)
+      const cached = embedPolicyCache.get(safeUrl)
+      if (cached) return { ok: true, ...cached }
+
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), 8000)
+      let finalResponse: Response | null = null
+      let failureReason: string | undefined
+      let currentUrl = safeUrl
+
+      try {
+        const requestPage = (target: string, method: 'HEAD' | 'GET') =>
+          fetch(target, {
+            method,
+            headers: { 'User-Agent': USER_AGENT },
+            redirect: 'manual',
+            signal: controller.signal
+          })
+
+        for (let hop = 0; hop <= 3; hop++) {
+          let res = await requestPage(currentUrl, 'HEAD')
+          if (res.status === 403 || res.status === 405 || res.status === 501 || res.status === 400) {
+            try {
+              await res.body?.cancel()
+            } catch {}
+            res = await requestPage(currentUrl, 'GET')
+          }
+
+          if (res.status >= 300 && res.status < 400) {
+            try {
+              await res.body?.cancel()
+            } catch {}
+            const location = res.headers.get('location')
+            if (!location) {
+              failureReason = 'invalid_redirect'
+              break
+            }
+            let resolved: string
+            try {
+              resolved = new URL(location, currentUrl).toString()
+            } catch {
+              failureReason = 'invalid_redirect'
+              break
+            }
+            const nextUrl = safeArticleUrl(resolved)
+            if (!nextUrl) {
+              failureReason = isPrivateNetworkUrl(resolved) ? 'private_network' : 'invalid_redirect'
+              break
+            }
+            if (hop === 3) {
+              failureReason = 'too_many_redirects'
+              break
+            }
+            currentUrl = nextUrl
+            continue
+          }
+
+          finalResponse = res
+          break
+        }
+      } catch {
+        failureReason = controller.signal.aborted ? 'timeout' : 'unreachable'
+      } finally {
+        clearTimeout(timer)
+      }
+
+      if (!finalResponse) {
+        return { ok: true, embeddable: false, reason: failureReason || 'unreachable' }
+      }
+
+      try {
+        await finalResponse.body?.cancel()
+      } catch {}
+
+      if (!finalResponse.ok) {
+        return { ok: true, embeddable: false, reason: `http_${finalResponse.status}` }
+      }
+
+      const policy = evaluateEmbedPolicy({
+        xFrameOptions: finalResponse.headers.get('x-frame-options'),
+        contentSecurityPolicy: finalResponse.headers.get('content-security-policy')
+      })
+      setCapped(embedPolicyCache, safeUrl, policy, EMBED_POLICY_CACHE_MAX)
       return { ok: true, ...policy }
     }
 
