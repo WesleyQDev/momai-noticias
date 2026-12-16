@@ -48,7 +48,13 @@
       "urgent": "URGENT",
       "headline": "À LA UNE",
       "ariaLabel": "Bandeau des cours boursiers et actualités urgentes",
-      "quoteTitle": "Voir les actualités sur {quote}"
+      "quoteTitle": "Voir les actualités sur {quote}",
+      "quotes": {
+        "usdbrl": "Dollar",
+        "eurbrl": "Euro",
+        "btcbrl": "Bitcoin",
+        "ibovespa": "Ibovespa"
+      }
     }
   },
   "topics": {
@@ -176,6 +182,26 @@
       "topic": "Sujet",
       "allTopics": "Tous les sujets",
       "error": "Impossible de charger les titres pour le moment."
+    }
+  },
+  "runtime": {
+    "feedEmpty": "Aucune actualité trouvée pour le moment.",
+    "feedResults": "Voici les principales actualités ({count}) :",
+    "searchEmpty": "Aucune actualité trouvée pour « {query} ».",
+    "searchResults": "J'ai trouvé {count} actualité(s) sur « {query} » :",
+    "briefingResults": "Point d'actualité quotidien ({count} sujets)",
+    "sourceExists": "La source « {title} » est déjà ajoutée !",
+    "sourceAdded": "Source « {title} » ajoutée avec succès !",
+    "articleSaved": "Article « {title} » enregistré avec succès.",
+    "articleRemoved": "Article retiré des enregistrements.",
+    "cacheCleared": "Cache des actualités vidé avec succès.",
+    "errors": {
+      "urlRequired": "L'URL est obligatoire.",
+      "queryRequired": "Le terme de recherche est obligatoire.",
+      "articleIdRequired": "L'identifiant de l'article est obligatoire.",
+      "articleNotFound": "Article introuvable.",
+      "unknownTool": "Outil inconnu.",
+      "discoveryFailed": "Impossible de découvrir le flux."
     }
   },
   "languages": {

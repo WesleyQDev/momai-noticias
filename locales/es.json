@@ -48,7 +48,13 @@
       "urgent": "URGENTE",
       "headline": "DESTACADO",
       "ariaLabel": "Barra de cotizaciones y noticias de última hora",
-      "quoteTitle": "Ver noticias sobre {quote}"
+      "quoteTitle": "Ver noticias sobre {quote}",
+      "quotes": {
+        "usdbrl": "Dólar",
+        "eurbrl": "Euro",
+        "btcbrl": "Bitcoin",
+        "ibovespa": "Ibovespa"
+      }
     }
   },
   "topics": {
@@ -176,6 +182,26 @@
       "topic": "Tema",
       "allTopics": "Todos los temas",
       "error": "No se pudieron cargar los titulares ahora."
+    }
+  },
+  "runtime": {
+    "feedEmpty": "No se encontraron noticias en este momento.",
+    "feedResults": "Estas son las principales noticias ({count}):",
+    "searchEmpty": "No se encontraron noticias para \"{query}\".",
+    "searchResults": "Encontré {count} noticia(s) sobre \"{query}\":",
+    "briefingResults": "Resumen Diario de Noticias ({count} temas)",
+    "sourceExists": "¡La fuente \"{title}\" ya está añadida!",
+    "sourceAdded": "¡Fuente \"{title}\" añadida con éxito!",
+    "articleSaved": "Artículo \"{title}\" guardado con éxito.",
+    "articleRemoved": "Artículo eliminado de guardados.",
+    "cacheCleared": "Caché de noticias vaciada con éxito.",
+    "errors": {
+      "urlRequired": "La URL es obligatoria.",
+      "queryRequired": "El término de búsqueda es obligatorio.",
+      "articleIdRequired": "El ID del artículo es obligatorio.",
+      "articleNotFound": "Artículo no encontrado.",
+      "unknownTool": "Herramienta desconocida.",
+      "discoveryFailed": "No se pudo descubrir el feed."
     }
   },
   "languages": {

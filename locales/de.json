@@ -48,7 +48,13 @@
       "urgent": "EILMELDUNG",
       "headline": "TOP-THEMA",
       "ariaLabel": "Marktkurse und Eilmeldungen",
-      "quoteTitle": "Nachrichten zu {quote} anzeigen"
+      "quoteTitle": "Nachrichten zu {quote} anzeigen",
+      "quotes": {
+        "usdbrl": "Dollar",
+        "eurbrl": "Euro",
+        "btcbrl": "Bitcoin",
+        "ibovespa": "Ibovespa"
+      }
     }
   },
   "topics": {
@@ -176,6 +182,26 @@
       "topic": "Thema",
       "allTopics": "Alle Themen",
       "error": "Schlagzeilen konnten gerade nicht geladen werden."
+    }
+  },
+  "runtime": {
+    "feedEmpty": "Derzeit keine Nachrichten gefunden.",
+    "feedResults": "Hier sind die wichtigsten Nachrichten ({count}):",
+    "searchEmpty": "Keine Nachrichten für „{query}“ gefunden.",
+    "searchResults": "{count} Nachricht(en) zu „{query}“ gefunden:",
+    "briefingResults": "Tägliches Nachrichten-Briefing ({count} Themen)",
+    "sourceExists": "Quelle „{title}“ ist bereits hinzugefügt!",
+    "sourceAdded": "Quelle „{title}“ erfolgreich hinzugefügt!",
+    "articleSaved": "Artikel „{title}“ erfolgreich gespeichert.",
+    "articleRemoved": "Artikel aus den Gespeicherten entfernt.",
+    "cacheCleared": "Nachrichten-Cache erfolgreich geleert.",
+    "errors": {
+      "urlRequired": "URL ist erforderlich.",
+      "queryRequired": "Suchbegriff ist erforderlich.",
+      "articleIdRequired": "Artikel-ID ist erforderlich.",
+      "articleNotFound": "Artikel nicht gefunden.",
+      "unknownTool": "Unbekanntes Tool.",
+      "discoveryFailed": "Feed konnte nicht gefunden werden."
     }
   },
   "languages": {

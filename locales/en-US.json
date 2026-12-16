@@ -48,7 +48,13 @@
       "urgent": "BREAKING",
       "headline": "FEATURED",
       "ariaLabel": "Market quotes and breaking news ticker",
-      "quoteTitle": "View news about {quote}"
+      "quoteTitle": "View news about {quote}",
+      "quotes": {
+        "usdbrl": "Dollar",
+        "eurbrl": "Euro",
+        "btcbrl": "Bitcoin",
+        "ibovespa": "Ibovespa"
+      }
     }
   },
   "topics": {
@@ -176,6 +182,26 @@
       "topic": "Topic",
       "allTopics": "All topics",
       "error": "Could not load headlines right now."
+    }
+  },
+  "runtime": {
+    "feedEmpty": "No news found right now.",
+    "feedResults": "Here are the top stories ({count}):",
+    "searchEmpty": "No news found for \"{query}\".",
+    "searchResults": "Found {count} news item(s) about \"{query}\":",
+    "briefingResults": "Daily News Briefing ({count} topics)",
+    "sourceExists": "Source \"{title}\" is already added!",
+    "sourceAdded": "Source \"{title}\" added successfully!",
+    "articleSaved": "Article \"{title}\" saved successfully.",
+    "articleRemoved": "Article removed from saved.",
+    "cacheCleared": "News cache cleared successfully.",
+    "errors": {
+      "urlRequired": "URL is required.",
+      "queryRequired": "Search term is required.",
+      "articleIdRequired": "Article ID is required.",
+      "articleNotFound": "Article not found.",
+      "unknownTool": "Unknown tool.",
+      "discoveryFailed": "Failed to discover feed."
     }
   },
   "languages": {

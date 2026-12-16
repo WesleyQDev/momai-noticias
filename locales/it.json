@@ -48,7 +48,13 @@
       "urgent": "ULTIM'ORA",
       "headline": "IN PRIMO PIANO",
       "ariaLabel": "Striscia quotazioni di mercado e ultime notizie",
-      "quoteTitle": "Vedi notizie su {quote}"
+      "quoteTitle": "Vedi notizie su {quote}",
+      "quotes": {
+        "usdbrl": "Dollaro",
+        "eurbrl": "Euro",
+        "btcbrl": "Bitcoin",
+        "ibovespa": "Ibovespa"
+      }
     }
   },
   "topics": {
@@ -176,6 +182,26 @@
       "topic": "Argomento",
       "allTopics": "Tutti gli argomenti",
       "error": "Impossibile caricare i titoli ora."
+    }
+  },
+  "runtime": {
+    "feedEmpty": "Nessuna notizia trovata al momento.",
+    "feedResults": "Ecco le principali notizie ({count}):",
+    "searchEmpty": "Nessuna notizia trovata per \"{query}\".",
+    "searchResults": "Trovate {count} notizie su \"{query}\":",
+    "briefingResults": "Briefing Quotidiano delle Notizie ({count} temi)",
+    "sourceExists": "La fonte \"{title}\" è già aggiunta!",
+    "sourceAdded": "Fonte \"{title}\" aggiunta con successo!",
+    "articleSaved": "Articolo \"{title}\" salvato con successo.",
+    "articleRemoved": "Articolo rimosso dai salvati.",
+    "cacheCleared": "Cache delle notizie svuotata con successo.",
+    "errors": {
+      "urlRequired": "L'URL è obbligatorio.",
+      "queryRequired": "Il termine di ricerca è obbligatorio.",
+      "articleIdRequired": "L'ID dell'articolo è obbligatorio.",
+      "articleNotFound": "Articolo non trovato.",
+      "unknownTool": "Strumento sconosciuto.",
+      "discoveryFailed": "Impossibile trovare il feed."
     }
   },
   "languages": {
