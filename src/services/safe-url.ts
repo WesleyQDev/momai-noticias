@@ -3,7 +3,7 @@
 // worker (anchors, window.open, shares, iframes, chat/widget payloads, embed
 // checks). Only public http(s) URLs without embedded credentials are allowed;
 // private network hosts are rejected to protect external surfaces and SSRF.
-import { isPrivateNetworkUrl } from './url-safety'
+import { isPrivateNetworkUrl } from './url-safety.ts'
 
 export function safeArticleUrl(rawUrl: unknown): string | null {
   if (typeof rawUrl !== 'string') return null
