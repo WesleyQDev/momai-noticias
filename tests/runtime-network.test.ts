@@ -435,3 +435,12 @@ describe('OpenGraph image fetching limits', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 })
+
+describe('network hardening gaps tracked by other threads', () => {
+  // T-NET (BE-01/BE-05/BE-06): redirects are currently left to fetch's
+  // automatic follow, timeouts are cleared before reading bodies and the
+  // feed/discovery paths lack response byte limits.
+  it.todo('validates every redirect hop and blocks private targets (BE-01)')
+  it.todo('keeps the timeout active while reading the response body (BE-05)')
+  it.todo('caps feed and discovery response sizes before buffering (BE-06)')
+})
