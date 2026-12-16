@@ -26,7 +26,14 @@ export interface TickerResponse {
   ok: boolean
   items: TickerItem[]
   updatedAt: number
+  stale?: boolean
   error?: string
+}
+
+export interface MarketQuotesSnapshot {
+  quotes: MarketQuote[]
+  updatedAt: number
+  stale: boolean
 }
 
 const QUOTES_CACHE_TTL_MS = 5 * 60 * 1000 // 5 minutes
@@ -34,6 +41,11 @@ let quotesCache: { quotes: MarketQuote[]; timestamp: number } | null = null
 
 export function resetMarketCacheForTesting(): void {
   quotesCache = null
+}
+
+function toFiniteNumber(value: unknown): number | null {
+  const n = Number(value)
+  return Number.isFinite(n) ? n : null
 }
 
 const POLL_KEYWORDS = [
@@ -66,105 +78,122 @@ const URGENT_KEYWORDS = [
   'guerra'
 ]
 
-/**
- * Fetches real-time financial market quotes from AwesomeAPI and Brapi with memory caching.
- */
-export async function fetchMarketQuotes(timeoutMs = 5000): Promise<MarketQuote[]> {
-  if (quotesCache && Date.now() - quotesCache.timestamp < QUOTES_CACHE_TTL_MS) {
-    return quotesCache.quotes
+function directionFor(pct: number): MarketQuote['direction'] {
+  return pct > 0 ? 'up' : pct < 0 ? 'down' : 'neutral'
+}
+
+function formatBrlPrice(value: number): string {
+  return `R$ ${value.toFixed(2).replace('.', ',')}`
+}
+
+function createQuote(
+  symbol: string,
+  label: string,
+  bidRaw: unknown,
+  pctRaw: unknown,
+  formatPrice: (value: number) => string
+): MarketQuote | null {
+  const bid = toFiniteNumber(bidRaw)
+  if (bid === null || bid <= 0) return null
+  const pct = toFiniteNumber(pctRaw) ?? 0
+  return {
+    symbol,
+    label,
+    price: formatPrice(bid),
+    changePercent: pct,
+    direction: directionFor(pct)
   }
+}
 
-  const quotes: MarketQuote[] = []
-
-  // 1. AwesomeAPI (USD, EUR, BTC)
+async function fetchAwesomeQuotes(timeoutMs: number): Promise<MarketQuote[]> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), timeoutMs)
     const res = await fetch('https://economia.awesomeapi.com.br/last/USD-BRL,EUR-BRL,BTC-BRL', {
       headers: { Accept: 'application/json' },
       signal: controller.signal
     })
-    clearTimeout(timer)
-
-    if (res.ok) {
-      const data = (await res.json()) as Record<string, any>
-
-      if (data.USDBRL) {
-        const bid = Number(data.USDBRL.bid)
-        const pct = Number(data.USDBRL.pctChange)
-        quotes.push({
-          symbol: 'USDBRL',
-          label: 'DÓLAR',
-          price: `R$ ${bid.toFixed(2).replace('.', ',')}`,
-          changePercent: pct,
-          direction: pct > 0 ? 'up' : pct < 0 ? 'down' : 'neutral'
-        })
-      }
-
-      if (data.EURBRL) {
-        const bid = Number(data.EURBRL.bid)
-        const pct = Number(data.EURBRL.pctChange)
-        quotes.push({
-          symbol: 'EURBRL',
-          label: 'EURO',
-          price: `R$ ${bid.toFixed(2).replace('.', ',')}`,
-          changePercent: pct,
-          direction: pct > 0 ? 'up' : pct < 0 ? 'down' : 'neutral'
-        })
-      }
-
-      if (data.BTCBRL) {
-        const bid = Number(data.BTCBRL.bid)
-        const pct = Number(data.BTCBRL.pctChange)
-        quotes.push({
-          symbol: 'BTCBRL',
-          label: 'BITCOIN',
-          price: `R$ ${Math.round(bid).toLocaleString('pt-BR')}`,
-          changePercent: pct,
-          direction: pct > 0 ? 'up' : pct < 0 ? 'down' : 'neutral'
-        })
-      }
+    if (!res.ok) return []
+    const data = (await res.json()) as Record<string, any>
+    const quotes: MarketQuote[] = []
+    const append = (symbol: string, label: string, entry: any, formatPrice: (value: number) => string) => {
+      if (!entry) return
+      const quote = createQuote(symbol, label, entry.bid, entry.pctChange, formatPrice)
+      if (quote) quotes.push(quote)
     }
-  } catch (err: any) {
-    // Graceful fallback: network error or disabled in tests
+    append('USDBRL', 'DÓLAR', data.USDBRL, formatBrlPrice)
+    append('EURBRL', 'EURO', data.EURBRL, formatBrlPrice)
+    append('BTCBRL', 'BITCOIN', data.BTCBRL, (value) => `R$ ${Math.round(value).toLocaleString('pt-BR')}`)
+    return quotes
+  } catch {
+    // Graceful fallback: network error, timeout or provider unavailable.
+    return []
+  } finally {
+    clearTimeout(timer)
   }
+}
 
-  // 2. Brapi (Ibovespa ^BVSP)
+async function fetchBrapiQuote(timeoutMs: number): Promise<MarketQuote[]> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), Math.min(timeoutMs, 4000))
   try {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), Math.min(timeoutMs, 4000))
     const res = await fetch('https://brapi.dev/api/quote/%5EBVSP', {
       headers: { Accept: 'application/json' },
       signal: controller.signal
     })
-    clearTimeout(timer)
-
-    if (res.ok) {
-      const data = (await res.json()) as any
-      const item = data?.results?.[0]
-      if (item && item.regularMarketPrice) {
-        const price = Number(item.regularMarketPrice)
-        const pct = Number(item.regularMarketChangePercent || 0)
-        quotes.push({
-          symbol: 'IBOVESPA',
-          label: 'IBOVESPA',
-          price: `${Math.round(price).toLocaleString('pt-BR')} pts`,
-          changePercent: pct,
-          direction: pct > 0 ? 'up' : pct < 0 ? 'down' : 'neutral'
-        })
-      }
-    }
+    if (!res.ok) return []
+    const data = (await res.json()) as any
+    const item = data?.results?.[0]
+    if (!item) return []
+    const price = toFiniteNumber(item.regularMarketPrice)
+    if (price === null || price <= 0) return []
+    const pct = toFiniteNumber(item.regularMarketChangePercent) ?? 0
+    return [{
+      symbol: 'IBOVESPA',
+      label: 'IBOVESPA',
+      price: `${Math.round(price).toLocaleString('pt-BR')} pts`,
+      changePercent: pct,
+      direction: directionFor(pct)
+    }]
   } catch {
-    // Non-fatal if Brapi times out or is blocked
+    // Non-fatal if Brapi times out or is blocked.
+    return []
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * Fetches market quotes and reports the real cache timestamp plus whether the
+ * returned data is stale (providers failed and an expired cache was reused).
+ */
+export async function fetchMarketQuotesSnapshot(timeoutMs = 5000): Promise<MarketQuotesSnapshot> {
+  const now = Date.now()
+  if (quotesCache && now - quotesCache.timestamp < QUOTES_CACHE_TTL_MS) {
+    return { quotes: quotesCache.quotes, updatedAt: quotesCache.timestamp, stale: false }
   }
 
+  const [awesomeQuotes, brapiQuotes] = await Promise.all([
+    fetchAwesomeQuotes(timeoutMs),
+    fetchBrapiQuote(timeoutMs)
+  ])
+  const quotes = [...awesomeQuotes, ...brapiQuotes]
+  const fetchedAt = Date.now()
   if (quotes.length > 0) {
-    quotesCache = { quotes, timestamp: Date.now() }
-  } else if (quotesCache) {
-    return quotesCache.quotes
+    quotesCache = { quotes, timestamp: fetchedAt }
+    return { quotes, updatedAt: fetchedAt, stale: false }
   }
+  if (quotesCache) {
+    return { quotes: quotesCache.quotes, updatedAt: quotesCache.timestamp, stale: true }
+  }
+  return { quotes: [], updatedAt: fetchedAt, stale: false }
+}
 
-  return quotes
+/**
+ * Fetches real-time financial market quotes from AwesomeAPI and Brapi with memory caching.
+ */
+export async function fetchMarketQuotes(timeoutMs = 5000): Promise<MarketQuote[]> {
+  return (await fetchMarketQuotesSnapshot(timeoutMs)).quotes
 }
 
 const KNOWN_INSTITUTES = [
@@ -324,8 +353,9 @@ export function buildTickerFeed(quotes: MarketQuote[], newsItems: TickerItem[]):
   const result: TickerItem[] = []
 
   const quoteItems: TickerItem[] = quotes.map((q) => {
-    const sign = q.changePercent > 0 ? '+' : ''
-    const valStr = `${q.price} (${sign}${q.changePercent.toFixed(2)}%)`
+    const pct = toFiniteNumber(q.changePercent) ?? 0
+    const sign = pct > 0 ? '+' : ''
+    const valStr = `${q.price} (${sign}${pct.toFixed(2)}%)`
     return {
       id: `quote-${q.symbol}`,
       type: 'quote',

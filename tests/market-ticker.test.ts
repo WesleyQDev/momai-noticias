@@ -3,6 +3,7 @@ import {
   extractTickerArticles,
   buildTickerFeed,
   fetchMarketQuotes,
+  fetchMarketQuotesSnapshot,
   resetMarketCacheForTesting,
   summarizePollHeadline,
   type MarketQuote
@@ -184,5 +185,81 @@ describe('market-ticker service', () => {
     expect(dollar?.price).toBe('R$ 5,68')
     expect(dollar?.changePercent).toBe(0.45)
     expect(dollar?.direction).toBe('up')
+  })
+
+  it('skips non-finite quote fields instead of rendering NaN', async () => {
+    const mockFetch = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('awesomeapi')) {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({
+            USDBRL: { bid: 'abc', pctChange: 'oops' },
+            EURBRL: { bid: '6.10', pctChange: 'not-a-number' },
+            BTCBRL: { bid: '0', pctChange: '1' }
+          })
+        })
+      }
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({
+          results: [{ regularMarketPrice: 'NaN', regularMarketChangePercent: 'NaN' }]
+        })
+      })
+    })
+    vi.stubGlobal('fetch', mockFetch)
+
+    const quotes = await fetchMarketQuotes(500)
+    expect(quotes.map((q) => q.symbol)).toEqual(['EURBRL'])
+    expect(quotes[0].price).toBe('R$ 6,10')
+    expect(quotes[0].changePercent).toBe(0)
+    expect(quotes[0].direction).toBe('neutral')
+    expect(quotes.every((q) => Number.isFinite(q.changePercent))).toBe(true)
+  })
+
+  it('reports stale expired cache with its real timestamp when providers fail', async () => {
+    vi.useFakeTimers()
+    try {
+      const base = new Date('2026-01-01T00:00:00.000Z').getTime()
+      vi.setSystemTime(base)
+      const workingFetch = vi.fn().mockImplementation((url: string) => {
+        if (url.includes('awesomeapi')) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({ USDBRL: { bid: '5.5', pctChange: '0.5' } })
+          })
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ results: [] }) })
+      })
+      vi.stubGlobal('fetch', workingFetch)
+
+      const fresh = await fetchMarketQuotesSnapshot(500)
+      expect(fresh.stale).toBe(false)
+      expect(fresh.updatedAt).toBe(base)
+      expect(fresh.quotes).toHaveLength(1)
+
+      vi.setSystemTime(base + 6 * 60 * 1000)
+      const failingFetch = vi.fn().mockRejectedValue(new Error('providers down'))
+      vi.stubGlobal('fetch', failingFetch)
+      const stale = await fetchMarketQuotesSnapshot(500)
+      expect(stale.stale).toBe(true)
+      expect(stale.updatedAt).toBe(base)
+      expect(stale.quotes).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('sanitizes non-finite change percentages in ticker feed values', () => {
+    const feed = buildTickerFeed([
+      {
+        symbol: 'USDBRL',
+        label: 'DÓLAR',
+        price: 'R$ 5,00',
+        changePercent: Number.NaN,
+        direction: 'neutral'
+      } as MarketQuote
+    ], [])
+    expect(feed[0].value).toBe('R$ 5,00 (0.00%)')
+    expect(String(feed[0].value)).not.toContain('NaN')
   })
 })
