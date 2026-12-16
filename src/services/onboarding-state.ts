@@ -160,19 +160,34 @@ export function formatCleanDomain(homepage: string | undefined): string {
 }
 
 /**
- * Formats the localized editorial edition date without throwing on unsupported
- * locales in constrained runtimes.
+ * Formats the localized editorial edition date. Unsupported/partial locale
+ * tags fall back to the extension default locale (pt-BR), and if `Intl` is
+ * unavailable or the date is invalid we return an explicit ISO date/empty
+ * value instead of silently dropping the edition header.
  */
+const FALLBACK_EDITION_LOCALE = 'pt-BR'
+
 export function formatEditionDate(locale: string, date: Date = new Date()): string {
-  try {
-    return new Intl.DateTimeFormat(locale, {
-      weekday: 'long',
-      day: 'numeric',
-      month: 'long'
-    }).format(date)
-  } catch {
-    return ''
+  const raw = String(locale || '').trim()
+  const candidates = [raw, raw.split(/[-_]/)[0], FALLBACK_EDITION_LOCALE]
+  const seen = new Set<string>()
+  for (const candidate of candidates) {
+    if (!candidate || seen.has(candidate)) continue
+    seen.add(candidate)
+    try {
+      return new Intl.DateTimeFormat(candidate, {
+        weekday: 'long',
+        day: 'numeric',
+        month: 'long'
+      }).format(date)
+    } catch {
+      // Try the next candidate (base language, then the explicit fallback).
+    }
   }
+  if (!Number.isNaN(date.getTime())) {
+    return date.toISOString().slice(0, 10)
+  }
+  return ''
 }
 
 /**
