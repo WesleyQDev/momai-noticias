@@ -19,6 +19,476 @@ import { isPrivateNetworkUrl } from './src/services/url-safety.ts'
 import { fetchMarketQuotes, extractTickerArticles, buildTickerFeed } from './src/services/market-ticker.ts'
 import type { NewsArticle, FeedSource, UserProfile, CanonicalTopic, SavedArticle } from './src/services/types.ts'
 
+interface ToolParameterSchema {
+  type: 'string' | 'number' | 'integer' | 'boolean' | 'array' | 'object'
+  description?: string
+  enum?: Array<string | number | boolean>
+  items?: ToolParameterSchema
+  properties?: Record<string, ToolParameterSchema>
+  required?: string[]
+}
+
+export interface RuntimeToolDefinition {
+  name: string
+  description: string
+  parameters: {
+    type: 'object'
+    properties: Record<string, ToolParameterSchema>
+    required?: string[]
+  }
+  permission: 'allow' | 'ask' | 'deny'
+  uiOnly?: boolean
+}
+
+// Tool declarations mirror manifest.tools (the host inspects this list to
+// validate/hydrate the contract); tests/manifest.test.ts keeps both in sync.
+export const tools: RuntimeToolDefinition[] = [
+  {
+    "name": "get_feed",
+    "description": "Retorna o feed personalizado ou filtrado por tópico/idioma com base nos interesses do usuário.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "topic": {
+          "type": "string",
+          "description": "Tópico específico (ex: 'tecnologia', 'economia', 'ciencia', 'politica', 'esportes', 'games', 'cultura', 'mundo')"
+        },
+        "language": {
+          "type": "string",
+          "description": "Código do idioma (ex: 'pt-BR', 'en-US', 'es')"
+        },
+        "limit": {
+          "type": "number",
+          "description": "Quantidade máxima de notícias (padrão: 40, máx: 100)"
+        },
+        "onlyFollowed": {
+          "type": "boolean",
+          "description": "Se true, filtra apenas fontes seguidas explicitamente"
+        },
+        "offset": {
+          "type": "number",
+          "description": "Deslocamento da pagina no feed"
+        },
+        "cursor": {
+          "type": "string",
+          "description": "Cursor da sessao de scroll infinito"
+        },
+        "session": {
+          "type": "boolean",
+          "description": "Se true, abre/mantem uma sessao paginada do feed"
+        },
+        "refresh": {
+          "type": "boolean",
+          "description": "Se true, ignora a sessao anterior e gera uma nova ordenacao variada"
+        },
+        "seed": {
+          "type": "string",
+          "description": "Semente opcional para variar a ordenacao mantendo a relevancia"
+        }
+      }
+    },
+    "permission": "allow"
+  },
+  {
+    "name": "search_news",
+    "description": "Pesquisa artigos de notícias no catálogo e índice local por palavra-chave ou termo.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "query"
+      ],
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Termo ou palavra-chave para buscar no título e resumo das notícias"
+        },
+        "topic": {
+          "type": "string",
+          "description": "Filtro opcional de tópico"
+        },
+        "limit": {
+          "type": "number",
+          "description": "Quantidade máxima de resultados (padrão: 10)"
+        }
+      }
+    },
+    "permission": "allow"
+  },
+  {
+    "name": "get_briefing",
+    "description": "Retorna um resumo das principais notícias do dia agrupadas por tópicos de interesse.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "limitPerTopic": {
+          "type": "number",
+          "description": "Quantidade de notícias por tópico (padrão: 3)"
+        }
+      }
+    },
+    "permission": "allow"
+  },
+  {
+    "name": "list_sources",
+    "description": "Lista todas as fontes de notícias disponíveis no catálogo e fontes personalizadas do usuário.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "language": {
+          "type": "string",
+          "description": "Filtrar por idioma (ex: 'pt-BR', 'en-US')"
+        }
+      }
+    },
+    "permission": "allow"
+  },
+  {
+    "name": "add_custom_source",
+    "description": "Adiciona uma nova fonte de notícias a partir de URL do site ou feed RSS.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "url"
+      ],
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "URL do site ou do feed RSS/Atom"
+        },
+        "title": {
+          "type": "string",
+          "description": "Nome personalizado para a fonte (opcional)"
+        },
+        "language": {
+          "type": "string",
+          "description": "Idioma da fonte (ex: 'pt-BR')"
+        }
+      }
+    },
+    "permission": "allow"
+  },
+  {
+    "name": "save_article",
+    "description": "Salva uma notícia na lista de artigos salvos do usuário.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "articleId"
+      ],
+      "properties": {
+        "articleId": {
+          "type": "string",
+          "description": "ID do artigo a ser salvo"
+        }
+      }
+    },
+    "permission": "allow"
+  },
+  {
+    "name": "remove_saved_article",
+    "description": "Remove uma notícia da lista de salvos.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "articleId"
+      ],
+      "properties": {
+        "articleId": {
+          "type": "string",
+          "description": "ID do artigo a ser removido"
+        }
+      }
+    },
+    "permission": "allow"
+  },
+  {
+    "name": "get_ticker_data",
+    "description": "Retorna cotações de mercado (dólar, euro, ibovespa) e manchetes urgentes ou pesquisas para a faixa ticker.",
+    "parameters": {
+      "type": "object",
+      "properties": {}
+    },
+    "permission": "allow"
+  },
+  {
+    "name": "check_article_embed",
+    "description": "Verifica se a URL de um artigo pode ser exibida no leitor interno, bloqueando endereços de rede privada.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "url"
+      ],
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "URL do artigo a ser verificada para exibição no leitor interno"
+        }
+      }
+    },
+    "permission": "allow",
+    "uiOnly": true
+  },
+  {
+    "name": "clear_cache",
+    "description": "Limpa o cache de artigos em memória e persistente e os metadados de requisição dos feeds.",
+    "parameters": {
+      "type": "object",
+      "properties": {}
+    },
+    "permission": "allow",
+    "uiOnly": true
+  },
+  {
+    "name": "discover_feed",
+    "description": "Descobre possíveis feeds RSS/Atom a partir da URL de um site ou blog para cadastrar uma fonte personalizada.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "url"
+      ],
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "URL do site, blog ou feed a ser analisada"
+        }
+      }
+    },
+    "permission": "allow",
+    "uiOnly": true
+  },
+  {
+    "name": "get_cache_stats",
+    "description": "Retorna estatísticas do cache de notícias: artigos em cache, salvos, retenção e última sincronização.",
+    "parameters": {
+      "type": "object",
+      "properties": {}
+    },
+    "permission": "allow",
+    "uiOnly": true
+  },
+  {
+    "name": "get_feed_feedback",
+    "description": "Retorna as reações (like/dislike) salvas por artigo para uso da interface.",
+    "parameters": {
+      "type": "object",
+      "properties": {}
+    },
+    "permission": "allow",
+    "uiOnly": true
+  },
+  {
+    "name": "get_profile",
+    "description": "Retorna o perfil de leitura atual do usuário, incluindo idiomas, interesses, fontes e afinidades.",
+    "parameters": {
+      "type": "object",
+      "properties": {}
+    },
+    "permission": "allow",
+    "uiOnly": true
+  },
+  {
+    "name": "list_saved_articles",
+    "description": "Lista os artigos salvos pelo usuário em ordem decrescente de salvamento.",
+    "parameters": {
+      "type": "object",
+      "properties": {}
+    },
+    "permission": "allow",
+    "uiOnly": true
+  },
+  {
+    "name": "prune_cache",
+    "description": "Remove do cache persistente os artigos mais antigos que o período de retenção informado.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "retentionDays": {
+          "type": "number",
+          "description": "Dias de retenção (padrão: o valor do perfil do usuário ou 3)"
+        }
+      }
+    },
+    "permission": "allow",
+    "uiOnly": true
+  },
+  {
+    "name": "record_interaction",
+    "description": "Registra uma interação do usuário com um artigo (click, view ou save) para atualizar artigos vistos e afinidades.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "type",
+        "articleId"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "click",
+            "view",
+            "save"
+          ],
+          "description": "Tipo de interação do usuário"
+        },
+        "articleId": {
+          "type": "string",
+          "description": "ID do artigo com o qual o usuário interagiu"
+        },
+        "sourceId": {
+          "type": "string",
+          "description": "ID da fonte do artigo (opcional)"
+        },
+        "topics": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Tópicos canônicos do artigo (opcional)"
+        },
+        "title": {
+          "type": "string",
+          "description": "Título do artigo para extração de termos de afinidade (opcional)"
+        }
+      }
+    },
+    "permission": "allow",
+    "uiOnly": true
+  },
+  {
+    "name": "refresh_feeds",
+    "description": "Força a sincronização dos feeds ativos e retorna o total de artigos disponíveis no cache.",
+    "parameters": {
+      "type": "object",
+      "properties": {}
+    },
+    "permission": "allow",
+    "uiOnly": true
+  },
+  {
+    "name": "set_article_feedback",
+    "description": "Define ou remove a reação (like/dislike) de um artigo e ajusta a afinidade aprendida do usuário.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "articleId"
+      ],
+      "properties": {
+        "articleId": {
+          "type": "string",
+          "description": "ID do artigo a receber a reação"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "like",
+            "dislike"
+          ],
+          "description": "Reação a aplicar; envie null ou omita para remover a reação"
+        },
+        "sourceId": {
+          "type": "string",
+          "description": "ID da fonte do artigo (opcional)"
+        },
+        "topics": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Tópicos canônicos do artigo (opcional)"
+        },
+        "title": {
+          "type": "string",
+          "description": "Título do artigo para extração de termos de afinidade (opcional)"
+        }
+      }
+    },
+    "permission": "allow",
+    "uiOnly": true
+  },
+  {
+    "name": "update_profile",
+    "description": "Atualiza campos do perfil de leitura do usuário a partir da interface, como idiomas, interesses, fontes e retenção.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "updates"
+      ],
+      "properties": {
+        "updates": {
+          "type": "object",
+          "description": "Campos parciais do perfil a atualizar",
+          "properties": {
+            "onboardingCompleted": {
+              "type": "boolean",
+              "description": "Se o onboarding foi concluído"
+            },
+            "languages": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Idiomas selecionados pelo usuário"
+            },
+            "interests": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Tópicos de interesse do usuário"
+            },
+            "followedSources": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "IDs das fontes seguidas"
+            },
+            "blockedSources": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "IDs das fontes bloqueadas"
+            },
+            "mutedKeywords": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Palavras-chave silenciadas"
+            },
+            "customSources": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "description": "Fonte personalizada cadastrada pelo usuário"
+              },
+              "description": "Fontes personalizadas do usuário"
+            },
+            "retentionDays": {
+              "type": "number",
+              "description": "Dias de retenção de artigos no cache (1 a 30)"
+            },
+            "autoSyncIntervalMinutes": {
+              "type": "number",
+              "description": "Intervalo de sincronização automática em minutos"
+            },
+            "tickerTypes": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Tipos de conteúdo exibidos na faixa de notícias"
+            }
+          }
+        }
+      }
+    },
+    "permission": "allow",
+    "uiOnly": true
+  }
+]
+
 function safeSend(msg: any) {
   try {
     if (typeof process.send === 'function') {
@@ -1222,7 +1692,8 @@ if (IS_PERSISTENT) {
 
 export default {
   execute: executeTool,
-  executeTool
+  executeTool,
+  tools
 }
 
 export { executeTool, executeTool as execute }
