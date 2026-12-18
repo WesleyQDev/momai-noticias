@@ -58,6 +58,18 @@ async function handleStorageRequest(msg: any): Promise<void> {
         if (where && typeof where === 'object') {
           items = items.filter((item) => Object.entries(where).every(([key, expected]) => item?.[key] === expected))
         }
+        // Mirror the host: orderBy sorts by the field, DESC unless order is
+        // 'asc', with missing values first in ASC order (SQLite NULLS).
+        if (typeof filter?.orderBy === 'string') {
+          const field = filter.orderBy
+          const direction = filter?.order === 'asc' ? 1 : -1
+          items = [...items].sort((a, b) => {
+            const av = a?.[field]
+            const bv = b?.[field]
+            const cmp = av == null && bv == null ? 0 : av == null ? -1 : bv == null ? 1 : av < bv ? -1 : av > bv ? 1 : 0
+            return cmp * direction
+          })
+        }
         const offset = typeof filter?.offset === 'number' ? filter.offset : 0
         if (offset > 0) items = items.slice(offset)
         if (typeof filter?.limit === 'number') items = items.slice(0, filter.limit)
@@ -232,18 +244,110 @@ describe('runtime reliability', () => {
     expect(stored.fetchedAt).toBe(publishedAt)
   })
 
-  it('logs a warning when feed_cache reads are truncated at the item cap', async () => {
-    for (let i = 0; i < 2001; i += 1) {
+  it('trims feed_cache excess on cold load instead of warning about truncation', async () => {
+    const cap = runtime.__testing.cacheLimits.FEED_CACHE_MAX_ARTICLES
+    const now = Date.now()
+    // bulk-0 is the newest, bulk-cap the oldest; all inside retention.
+    for (let i = 0; i <= cap; i += 1) {
       table('feed_cache').set(`bulk-${i}`, article({
         id: `bulk-${i}`,
         title: `Notícia ${i}`,
-        url: `https://example.com/bulk-${i}`
+        url: `https://example.com/bulk-${i}`,
+        publishedAt: now - i * 1000,
+        fetchedAt: now - i * 1000
       }))
     }
+    // A saved copy of the oldest article lives in its own collection and
+    // must survive the feed_cache trim.
+    table('saved_articles').set(`bulk-${cap}`, article({
+      id: `bulk-${cap}`,
+      title: `Notícia ${cap}`,
+      url: `https://example.com/bulk-${cap}`,
+      savedAt: now
+    }))
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
     const res = await runtime.executeTool('get_feed', { limit: 1 })
     expect(res.ok).toBe(true)
-    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('truncated'))
+    // No truncation warning on stderr (the host surfaces it as an error).
+    expect(warnSpy.mock.calls.some((call) => String(call[0]).includes('truncated'))).toBe(false)
+    expect(table('feed_cache').size).toBe(cap)
+    expect(table('feed_cache').has(`bulk-${cap}`)).toBe(false)
+    expect(table('feed_cache').has('bulk-0')).toBe(true)
+    expect(table('saved_articles').has(`bulk-${cap}`)).toBe(true)
+
+    // A second cold load finds the cache already within the cap.
+    runtime.__testing.resetState()
+    warnSpy.mockClear()
+    const again = await runtime.executeTool('get_feed', { limit: 1 })
+    expect(again.ok).toBe(true)
+    expect(warnSpy.mock.calls.some((call) => String(call[0]).includes('truncated'))).toBe(false)
+    expect(table('feed_cache').size).toBe(cap)
+  })
+
+  it('prune_cache enforces the feed_cache size cap for articles inside retention', async () => {
+    const cap = runtime.__testing.cacheLimits.FEED_CACHE_MAX_ARTICLES
+    const now = Date.now()
+    for (let i = 0; i < cap + 5; i += 1) {
+      table('feed_cache').set(`fresh-${i}`, article({
+        id: `fresh-${i}`,
+        title: `Notícia fresca ${i}`,
+        url: `https://example.com/fresh-${i}`,
+        publishedAt: now - i * 1000,
+        fetchedAt: now - i * 1000
+      }))
+    }
+
+    const res = await runtime.executeTool('prune_cache', { retentionDays: 3 })
+    expect(res.ok).toBe(true)
+    expect(table('feed_cache').size).toBe(cap)
+    expect(table('feed_cache').has('fresh-0')).toBe(true)
+    expect(table('feed_cache').has(`fresh-${cap + 4}`)).toBe(false)
+  })
+
+  it('trims feed_cache back to the cap after a sync persists new articles', async () => {
+    const cap = runtime.__testing.cacheLimits.FEED_CACHE_MAX_ARTICLES
+    const now = Date.now()
+    for (let i = 0; i < cap; i += 1) {
+      table('feed_cache').set(`seed-${i}`, article({
+        id: `seed-${i}`,
+        title: `Notícia antiga ${i}`,
+        url: `https://example.com/seed-${i}`,
+        publishedAt: now - (i + 1) * 1000,
+        fetchedAt: now - (i + 1) * 1000
+      }))
+    }
+    seedProfile({
+      languages: ['xx-XX'],
+      followedSources: ['custom-1'],
+      customSources: [{
+        id: 'custom-1',
+        title: 'Custom',
+        homepage: 'https://custom.example.com',
+        feed: 'https://custom.example.com/feed.xml',
+        language: 'xx-XX',
+        topics: ['geral'],
+        isCustom: true,
+        enabled: true
+      }]
+    })
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    fetchMock.mockResolvedValue(new Response(
+      rssXml([
+        { title: 'Notícia nova um', link: 'https://custom.example.com/1' },
+        { title: 'Notícia nova dois', link: 'https://custom.example.com/2' }
+      ]),
+      { status: 200, headers: { 'content-type': 'application/rss+xml' } }
+    ))
+
+    const res = await runtime.executeTool('refresh_feeds')
+    expect(res.ok).toBe(true)
+    expect(table('feed_cache').size).toBe(cap)
+    expect(table('feed_cache').has(`seed-${cap - 1}`)).toBe(false)
+    expect(table('feed_cache').has(`seed-${cap - 2}`)).toBe(false)
+    const urls = Array.from(table('feed_cache').values()).map((item) => item.url)
+    expect(urls).toContain('https://custom.example.com/1')
+    expect(urls).toContain('https://custom.example.com/2')
   })
 
   it('escapes untrusted markdown in directResponse while keeping structured fields raw', async () => {

@@ -622,6 +622,11 @@ try {
 // In-Memory Cache
 export const FEED_CACHE_SCHEMA_VERSION = 2
 const MAX_STORED_ARTICLES_READ = 2000
+// Storage cap for feed_cache, equal to the cold-load read cap: only the
+// newest articles are kept. Age retention alone does not bound the row
+// count (many sources inside retentionDays can exceed the cap), which left
+// every cold load truncated (and warning) until the excess aged out.
+const FEED_CACHE_MAX_ARTICLES = MAX_STORED_ARTICLES_READ
 const PERSIST_CHUNK = 1000
 const IN_MEMORY_ARTICLES_MAX = 5000
 const FEED_HTTP_CACHE_MAX = 500
@@ -1397,6 +1402,15 @@ async function performSyncActiveFeeds(force: boolean): Promise<void> {
   }
 
   emitBreakingAlert(profile, pendingPersistence)
+
+  // Bound the persisted cache, not just the in-memory one: fresh articles
+  // inside retention can otherwise accumulate past the read cap and make
+  // every following cold load truncate.
+  try {
+    await trimFeedCacheToLimit()
+  } catch (err) {
+    logError('Failed to trim excess feed_cache articles:', err)
+  }
 }
 
 let syncInFlight: Promise<void> | null = null
@@ -1432,6 +1446,39 @@ function effectiveArticleTimestamp(article: NewsArticle, now = Date.now()): numb
   const fetched = Number(article?.fetchedAt)
   if (Number.isFinite(fetched) && fetched > 0) return Math.min(fetched, now)
   return 0
+}
+
+// Deletes feed_cache rows beyond FEED_CACHE_MAX_ARTICLES. Excess rows are
+// read at the cap offset in the same publishedAt DESC order the cold-load
+// read uses, so the rows removed are exactly the ones a capped read would
+// truncate (the oldest). saved_articles is a separate collection holding
+// its own copies and is never touched here.
+async function trimFeedCacheToLimit(maxArticles = FEED_CACHE_MAX_ARTICLES): Promise<number> {
+  const PAGE_SIZE = 500
+  const MAX_PAGES = 100
+  let removed = 0
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const excess = await storageBridge.collections.list<StoredArticle>('feed_cache', {
+      limit: PAGE_SIZE,
+      offset: maxArticles,
+      orderBy: 'publishedAt'
+    })
+    if (!Array.isArray(excess) || excess.length === 0) break
+
+    let removedInPage = 0
+    for (const article of excess) {
+      if (!article?.id) continue
+      await storageBridge.collections.remove('feed_cache', { id: article.id })
+      inMemoryArticles.delete(article.id)
+      removedInPage += 1
+    }
+    removed += removedInPage
+
+    // A partial page means the excess is gone. A full page pulls the next
+    // excess rows into the cap-offset window, so the loop re-reads there.
+    if (removedInPage === 0 || excess.length < PAGE_SIZE) break
+  }
+  return removed
 }
 
 // Prune articles older than retention cutoff (retentionDays)
@@ -1473,6 +1520,10 @@ async function pruneOldArticles(retentionDays = 3): Promise<void> {
       // Removed rows shift the next window left; only advance past survivors.
       offset += list.length - removedCount
     }
+
+    // Age retention does not bound the row count: also enforce the storage
+    // cap so fresh-but-excess articles cannot accumulate past the read cap.
+    await trimFeedCacheToLimit()
   } catch (err) {
     logError('Failed to prune feed_cache:', err)
     throw err
@@ -1528,7 +1579,14 @@ async function getAllArticles(): Promise<StoredArticle[]> {
       }
     }
     if (truncated) {
-      logWarn(`feed_cache read truncated at ${MAX_STORED_ARTICLES_READ} articles.`)
+      // The cache grew past the read cap during a previous session. Trim
+      // the excess oldest rows now instead of warning on every cold load;
+      // a trim failure must not lose the articles just loaded.
+      try {
+        await trimFeedCacheToLimit()
+      } catch (err) {
+        logError('Failed to trim excess feed_cache articles:', err)
+      }
     }
     if (migrated.length > 0) {
       for (let i = 0; i < migrated.length; i += PERSIST_CHUNK) {
@@ -2457,7 +2515,10 @@ export const __testing = {
   inMemorySize: () => inMemoryArticles.size,
   setCapped,
   capAffinityMap,
+  trimFeedCacheToLimit,
   cacheLimits: {
+    MAX_STORED_ARTICLES_READ,
+    FEED_CACHE_MAX_ARTICLES,
     IN_MEMORY_ARTICLES_MAX,
     FEED_HTTP_CACHE_MAX,
     OG_IMAGE_CACHE_MAX,
