@@ -181,6 +181,24 @@ describe('fetchSingleFeed safety and limits', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
+  it('treats HTTP 304 Not Modified as a cached feed instead of a broken redirect', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      fetchMock.mockResolvedValueOnce(
+        new Response(null, { status: 304, headers: { etag: '"feed-v1"' } })
+      )
+
+      const articles = await runtime.fetchSingleFeed(feedSource('https://example.com/cached.xml'))
+      expect(articles).toEqual([])
+      expect(errorSpy).not.toHaveBeenCalledWith(
+        expect.stringContaining('Failed to fetch feed'),
+        expect.anything()
+      )
+    } finally {
+      errorSpy.mockRestore()
+    }
+  })
+
   it('rejects feeds larger than the byte limit', async () => {
     const oversized = new Uint8Array(MAX_FEED_XML_BYTES + 1)
     oversized.fill(0x61)

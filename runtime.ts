@@ -867,7 +867,7 @@ async function fetchWithSafeRedirects<T>(
         redirect: 'manual',
         signal: controller.signal
       })
-      if (res.status >= 300 && res.status < 400) {
+      if (res.status >= 300 && res.status < 400 && res.status !== 304) {
         const location = res.headers.get('location')
         await discardBody(res)
         if (!location) throw new SafeFetchError('invalid_redirect', 'Redirecionamento sem destino.')

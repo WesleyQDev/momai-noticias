@@ -1,7 +1,7 @@
 {
   "id": "momai-noticias",
   "name": "MomAI Notícias",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "category": "news",
   "tags": [
     "notícias",
@@ -25,7 +25,8 @@
   "background": true,
   "backgroundScript": "dist/runtime.js",
   "permissions": [
-    "network"
+    "network",
+    "clipboard"
   ],
   "sdkVersion": 1,
   "momai_compat": ">=1.18.0",
